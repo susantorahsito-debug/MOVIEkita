@@ -1,0 +1,306 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  customer
+  admin
+}
+
+enum MovieStatus {
+  now_showing
+  coming_soon
+  archived
+}
+
+enum EntityStatus {
+  active
+  inactive
+}
+
+enum SeatType {
+  regular
+  vip
+}
+
+enum ShowtimeStatus {
+  active
+  inactive
+  cancelled
+}
+
+enum BookingStatus {
+  pending_payment
+  paid
+  payment_failed
+  expired
+  cancelled
+  completed
+}
+
+enum BookingSeatStatus {
+  held
+  confirmed
+  released
+}
+
+enum SeatHoldStatus {
+  held
+  confirmed
+}
+
+enum PaymentStatus {
+  pending
+  paid
+  failed
+  expired
+  refunded
+}
+
+enum TicketStatus {
+  valid
+  used
+  void
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String   @db.VarChar(120)
+  email        String   @unique @db.VarChar(255)
+  passwordHash String   @map("password_hash")
+  phone        String?  @db.VarChar(30)
+  role         UserRole @default(customer)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  bookings            Booking[]
+  passwordResetTokens PasswordResetToken[]
+  auditLogs           AuditLog[]
+
+  @@map("users")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+model Movie {
+  id              String      @id @default(uuid()) @db.Uuid
+  slug            String      @unique @db.VarChar(220)
+  title           String      @db.VarChar(200)
+  synopsis        String
+  genre           String      @db.VarChar(120)
+  durationMinutes Int         @map("duration_minutes") @db.SmallInt
+  ageRating       String      @map("age_rating") @db.VarChar(20)
+  director        String      @db.VarChar(150)
+  cast            String
+  posterUrl       String      @map("poster_url")
+  bannerUrl       String      @map("banner_url")
+  spineColor      String?     @map("spine_color") @db.VarChar(32)
+  trailerUrl      String      @map("trailer_url")
+  releaseDate     DateTime    @map("release_date") @db.Date
+  status          MovieStatus @default(now_showing)
+  isPopular       Boolean     @default(false) @map("is_popular")
+  createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  showtimes Showtime[]
+
+  @@index([status])
+  @@map("movies")
+}
+
+model Cinema {
+  id        String       @id @default(uuid()) @db.Uuid
+  name      String       @db.VarChar(160)
+  city      String       @db.VarChar(100)
+  address   String
+  status    EntityStatus @default(active)
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  studios Studio[]
+
+  @@index([city])
+  @@map("cinemas")
+}
+
+model Studio {
+  id        String       @id @default(uuid()) @db.Uuid
+  cinemaId  String       @map("cinema_id") @db.Uuid
+  name      String       @db.VarChar(80)
+  capacity  Int
+  status    EntityStatus @default(active)
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cinema    Cinema     @relation(fields: [cinemaId], references: [id], onDelete: Restrict)
+  seats     Seat[]
+  showtimes Showtime[]
+
+  @@unique([cinemaId, name])
+  @@map("studios")
+}
+
+model Seat {
+  id         String   @id @default(uuid()) @db.Uuid
+  studioId   String   @map("studio_id") @db.Uuid
+  rowLabel   String   @map("row_label") @db.VarChar(8)
+  seatNumber Int      @map("seat_number") @db.SmallInt
+  seatType   SeatType @default(regular) @map("seat_type")
+  isActive   Boolean  @default(true) @map("is_active")
+
+  studio       Studio        @relation(fields: [studioId], references: [id], onDelete: Restrict)
+  bookingSeats BookingSeat[]
+  seatHolds    SeatHold[]
+
+  @@unique([studioId, rowLabel, seatNumber])
+  @@map("seats")
+}
+
+model Showtime {
+  id        String         @id @default(uuid()) @db.Uuid
+  movieId   String         @map("movie_id") @db.Uuid
+  studioId  String         @map("studio_id") @db.Uuid
+  startsAt  DateTime       @map("starts_at") @db.Timestamptz(6)
+  endsAt    DateTime       @map("ends_at") @db.Timestamptz(6)
+  basePrice Int            @map("base_price")
+  status    ShowtimeStatus @default(active)
+  createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  movie        Movie         @relation(fields: [movieId], references: [id], onDelete: Restrict)
+  studio       Studio        @relation(fields: [studioId], references: [id], onDelete: Restrict)
+  bookings     Booking[]
+  bookingSeats BookingSeat[]
+  seatHolds    SeatHold[]
+
+  @@index([movieId, startsAt])
+  @@index([studioId, startsAt])
+  @@map("showtimes")
+}
+
+model Booking {
+  id            String        @id @default(uuid()) @db.Uuid
+  bookingCode   String        @unique @map("booking_code") @db.VarChar(32)
+  userId        String        @map("user_id") @db.Uuid
+  showtimeId    String        @map("showtime_id") @db.Uuid
+  status        BookingStatus @default(pending_payment)
+  subtotal      Int
+  adminFee      Int           @map("admin_fee")
+  total         Int
+  holdExpiresAt DateTime      @map("hold_expires_at") @db.Timestamptz(6)
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  showtime     Showtime      @relation(fields: [showtimeId], references: [id], onDelete: Restrict)
+  bookingSeats BookingSeat[]
+  seatHolds    SeatHold[]
+  payments     Payment[]
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([showtimeId, status])
+  @@map("bookings")
+}
+
+model BookingSeat {
+  id            String            @id @default(uuid()) @db.Uuid
+  bookingId     String            @map("booking_id") @db.Uuid
+  showtimeId    String            @map("showtime_id") @db.Uuid
+  seatId        String            @map("seat_id") @db.Uuid
+  priceSnapshot Int               @map("price_snapshot")
+  status        BookingSeatStatus @default(held)
+  createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  booking  Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  showtime Showtime @relation(fields: [showtimeId], references: [id], onDelete: Restrict)
+  seat     Seat     @relation(fields: [seatId], references: [id], onDelete: Restrict)
+  ticket   Ticket?
+
+  @@index([bookingId])
+  @@index([showtimeId, seatId])
+  @@map("booking_seats")
+}
+
+model SeatHold {
+  id         String         @id @default(uuid()) @db.Uuid
+  showtimeId String         @map("showtime_id") @db.Uuid
+  seatId     String         @map("seat_id") @db.Uuid
+  bookingId  String         @map("booking_id") @db.Uuid
+  status     SeatHoldStatus @default(held)
+  expiresAt  DateTime       @map("expires_at") @db.Timestamptz(6)
+  createdAt  DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  showtime Showtime @relation(fields: [showtimeId], references: [id], onDelete: Restrict)
+  seat     Seat     @relation(fields: [seatId], references: [id], onDelete: Restrict)
+  booking  Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@unique([showtimeId, seatId])
+  @@index([expiresAt])
+  @@map("seat_holds")
+}
+
+model Payment {
+  id                String        @id @default(uuid()) @db.Uuid
+  bookingId         String        @map("booking_id") @db.Uuid
+  provider          String        @db.VarChar(60)
+  method            String        @db.VarChar(40)
+  providerReference String        @unique @map("provider_reference") @db.VarChar(160)
+  idempotencyKey    String        @unique @map("idempotency_key") @db.VarChar(120)
+  amount            Int
+  status            PaymentStatus @default(pending)
+  paidAt            DateTime?     @map("paid_at") @db.Timestamptz(6)
+  rawEventReference String?       @map("raw_event_reference")
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  @@index([bookingId])
+  @@map("payments")
+}
+
+model Ticket {
+  id            String       @id @default(uuid()) @db.Uuid
+  bookingSeatId String       @unique @map("booking_seat_id") @db.Uuid
+  ticketCode    String       @unique @map("ticket_code") @db.VarChar(40)
+  qrTokenHash   String       @unique @map("qr_token_hash")
+  status        TicketStatus @default(valid)
+  usedAt        DateTime?    @map("used_at") @db.Timestamptz(6)
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  bookingSeat BookingSeat @relation(fields: [bookingSeatId], references: [id], onDelete: Restrict)
+
+  @@map("tickets")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String?  @map("actor_id") @db.Uuid
+  action     String   @db.VarChar(120)
+  entityType String   @map("entity_type") @db.VarChar(80)
+  entityId   String   @map("entity_id") @db.VarChar(120)
+  metadata   Json?
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}

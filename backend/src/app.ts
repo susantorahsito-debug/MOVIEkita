@@ -1,0 +1,66 @@
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import cookieParser from 'cookie-parser';
+import rateLimit from 'express-rate-limit';
+import { env } from './config/env';
+import { requestIdMiddleware } from './middlewares/requestId';
+import { errorHandler } from './middlewares/errorHandler';
+import { healthRouter } from './modules/health/health.routes';
+import { authRouter } from './modules/auth/auth.routes';
+import { moviesRouter } from './modules/movies/movies.routes';
+import { cinemasRouter } from './modules/cinemas/cinemas.routes';
+import { showtimesRouter } from './modules/showtimes/showtimes.routes';
+import { bookingsRouter } from './modules/bookings/bookings.routes';
+import { paymentsRouter } from './modules/payments/payments.routes';
+import { ticketsRouter } from './modules/tickets/tickets.routes';
+
+export function createApp() {
+  const app = express();
+
+  app.use(requestIdMiddleware);
+  app.use(helmet());
+  app.use(
+    cors({
+      origin: env.frontendUrl,
+      credentials: true,
+    })
+  );
+  app.use(cookieParser());
+  app.use(express.json({ limit: '1mb' }));
+
+  const authLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      error: {
+        code: 'RATE_LIMITED',
+        message: 'Terlalu banyak percobaan. Silakan coba lagi beberapa saat lagi.',
+      },
+    },
+  });
+
+  app.use('/api/health', healthRouter);
+  app.use('/api/auth', authLimiter, authRouter);
+  app.use('/api/movies', moviesRouter);
+  app.use('/api/cinemas', cinemasRouter);
+  app.use('/api/showtimes', showtimesRouter);
+  app.use('/api/bookings', bookingsRouter);
+  app.use('/api/payments', paymentsRouter);
+  app.use('/api/tickets', ticketsRouter);
+
+  app.use((req, res) => {
+    res.status(404).json({
+      error: {
+        code: 'NOT_FOUND',
+        message: `Endpoint ${req.method} ${req.originalUrl} tidak ditemukan.`,
+        requestId: req.requestId || 'unknown',
+      },
+    });
+  });
+
+  app.use(errorHandler);
+  return app;
+}

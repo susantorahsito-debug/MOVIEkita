@@ -1,0 +1,74 @@
+@import "tailwindcss";
+
+:root {
+  --bg-cinema: #0D0D0D;
+  --bg-surface-dark: #161616;
+  --bg-paper: #ECECE8;
+  --accent-vermilion: #E64B33;
+  --accent-vermilion-hover: #F04438;
+  --text-light: #F5F7FA;
+  --text-dark: #141414;
+  --text-muted: #A7AFBD;
+  --border-dark: #2A2A2E;
+  --border-light: #D2D0C8;
+  --status-success: #2EAD72;
+  --status-warning: #E5A93D;
+  --status-error: #E05252;
+}
+
+@theme inline {
+  --font-serif: var(--font-cormorant), Georgia, serif;
+  --font-sans: var(--font-jakarta), system-ui, sans-serif;
+  --font-mono: var(--font-space-mono), monospace;
+}
+
+html {
+  background-color: var(--bg-cinema);
+  color: var(--text-light);
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--bg-cinema);
+  color: var(--text-light);
+  font-family: var(--font-sans);
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Subtle film-grain atmosphere overlay */
+.film-grain::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 60;
+  opacity: 0.032;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.35) 0.5px, transparent 0.5px);
+  background-size: 3px 3px;
+}
+
+/* Custom selection highlight */
+::selection {
+  background-color: var(--accent-vermilion);
+  color: #ffffff;
+}
+
+/* Focus visibility for WCAG 2.1 AA keyboard navigation */
+:focus-visible {
+  outline: 2px solid var(--accent-vermilion);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
