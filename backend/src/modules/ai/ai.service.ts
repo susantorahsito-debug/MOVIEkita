@@ -1,10 +1,16 @@
-import { generateText, stepCountIs, tool } from 'ai';
 import { z } from 'zod';
 import { env } from '../../config/env';
 import { listMovies } from '../movies/movies.service';
 import { listShowtimes } from '../showtimes/showtimes.service';
 import { listCinemas } from '../cinemas/cinemas.service';
 import { ConciergeRequestInput } from './ai.schema';
+
+// Load ESM-only `ai` package dynamically so CommonJS serverless bundles never hit ERR_REQUIRE_ESM.
+// Keep a static reference in an unreachable branch so @vercel/nft bundles `node_modules/ai`.
+if (process.env.__VERCEL_NFT_TRACE_ONLY__ === '1') {
+  void import('ai');
+}
+const loadAiSdk = new Function('return import("ai")') as () => Promise<typeof import('ai')>;
 
 export interface ConciergeRecommendation {
   type: 'movie' | 'showtime';
@@ -201,6 +207,7 @@ export async function runCinemaConcierge(
   };
 
   try {
+    const { generateText, stepCountIs, tool } = await loadAiSdk();
     const result = await generateText({
       model: env.aiGatewayModel,
       stopWhen: stepCountIs(4),
