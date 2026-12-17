@@ -25,6 +25,34 @@ import { MaskedText } from '@/components/motion/MaskedText';
 import { EditorialButton } from '@/components/motion/EditorialButton';
 import { ShowtimeSelector } from '@/components/movies/ShowtimeSelector';
 
+function extractYouTubeEmbedUrl(rawUrl: string | undefined | null): string | null {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.replace(/^www\./, '');
+    let videoId: string | null = null;
+
+    if (host === 'youtu.be') {
+      videoId = parsed.pathname.slice(1).split('/')[0] || null;
+    } else if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'youtube-nocookie.com') {
+      if (parsed.pathname === '/watch') {
+        videoId = parsed.searchParams.get('v');
+      } else if (parsed.pathname.startsWith('/embed/')) {
+        videoId = parsed.pathname.split('/embed/')[1]?.split('/')[0] || null;
+      } else if (parsed.pathname.startsWith('/shorts/')) {
+        videoId = parsed.pathname.split('/shorts/')[1]?.split('/')[0] || null;
+      }
+    }
+
+    if (videoId && /^[a-zA-Z0-9_-]{6,20}$/.test(videoId)) {
+      return `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&rel=0&modestbranding=1`;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export default function MovieDetailPage() {
   const params = useParams<{ id: string }>();
   const idOrSlug = params?.id || '';
@@ -119,6 +147,7 @@ export default function MovieDetailPage() {
   }
 
   const releaseYear = new Date(movie.releaseDate).getFullYear();
+  const trailerEmbedUrl = extractYouTubeEmbedUrl(movie.trailerUrl);
 
   return (
     <div className="bg-[#ECECE8] text-[#141414]">
@@ -274,9 +303,13 @@ export default function MovieDetailPage() {
           role="dialog"
           aria-modal="true"
           aria-label={`Trailer ${movie.title}`}
+          onClick={() => setTrailerOpen(false)}
           className="fixed inset-0 z-[80] bg-black/85 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-2xl bg-[#0D0D0D] border border-white/20 text-white p-6 sm:p-8">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl bg-[#0D0D0D] border border-white/20 text-white p-5 sm:p-7"
+          >
             <div className="flex items-center justify-between border-b border-white/15 pb-4 mb-5">
               <div>
                 <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#E64B33]">
@@ -294,21 +327,47 @@ export default function MovieDetailPage() {
               </button>
             </div>
 
-            <div className="aspect-video bg-[#161616] border border-white/10 flex flex-col items-center justify-center p-6 text-center">
-              <Film className="w-10 h-10 text-[#E64B33] mb-3" />
-              <p className="font-serif text-xl mb-2">{movie.title} — Trailer</p>
-              <p className="text-xs text-[#A7AFBD] mb-5 max-w-md">
-                Tautan trailer resmi tersedia di kanal eksternal berikut.
-              </p>
-              <a
-                href={movie.trailerUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-mono text-xs uppercase tracking-[0.18em] px-5 py-3 bg-[#E64B33] text-white hover:bg-[#F04438] transition-colors"
-              >
-                BUKA TRAILER DI TAB BARU
-              </a>
-            </div>
+            {trailerEmbedUrl ? (
+              <div className="space-y-3">
+                <div className="aspect-video w-full bg-black border border-white/15 overflow-hidden">
+                  <iframe
+                    src={trailerEmbedUrl}
+                    title={`Trailer ${movie.title}`}
+                    className="w-full h-full"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    allowFullScreen
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px] font-mono text-[#A7AFBD]">
+                  <span>DIPUTAR LANGSUNG DI MOVIEKITA</span>
+                  <a
+                    href={movie.trailerUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[#E64B33] hover:underline uppercase tracking-[0.14em]"
+                  >
+                    Buka di YouTube ↗
+                  </a>
+                </div>
+              </div>
+            ) : (
+              <div className="aspect-video bg-[#161616] border border-white/10 flex flex-col items-center justify-center p-6 text-center">
+                <Film className="w-10 h-10 text-[#E64B33] mb-3" />
+                <p className="font-serif text-xl mb-2">{movie.title} — Trailer</p>
+                <p className="text-xs text-[#A7AFBD] mb-5 max-w-md">
+                  Video embed belum tersedia untuk film ini. Anda dapat mencarinya di YouTube.
+                </p>
+                <a
+                  href={movie.trailerUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-mono text-xs uppercase tracking-[0.18em] px-5 py-3 bg-[#E64B33] text-white hover:bg-[#F04438] transition-colors"
+                >
+                  CARI TRAILER DI YOUTUBE
+                </a>
+              </div>
+            )}
           </div>
         </div>
       )}
