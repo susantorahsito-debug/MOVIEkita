@@ -100,6 +100,7 @@ interface TmdbMovieDetail {
   poster_path: string | null;
   backdrop_path: string | null;
   popularity: number;
+  vote_average?: number;
   genres: Array<{ id: number; name: string }>;
   credits?: {
     cast?: Array<{ name: string; order: number }>;
@@ -149,31 +150,92 @@ export async function importMoviesFromTmdb2026(options?: {
   actorId?: string | null;
   createShowtimes?: boolean;
 }) {
-  const limit = Math.min(20, Math.max(1, options?.limit ?? 10));
+  const limit = Math.min(24, Math.max(2, options?.limit ?? 12));
+  const nowShowingQuota = Math.ceil(limit / 2);
+  const comingSoonQuota = Math.floor(limit / 2);
   const createShowtimes = options?.createShowtimes ?? true;
   const db = getDb();
   const now = new Date();
+  const todayIso = now.toISOString().slice(0, 10);
 
-  const discover = await tmdbFetch<TmdbDiscoverResponse>('/discover/movie', {
-    primary_release_year: '2026',
-    sort_by: 'popularity.desc',
-    include_adult: 'false',
-    include_video: 'false',
-    language: 'id-ID',
-    page: '1',
-  });
+  // Fetch BOTH Now Showing (currently in theaters / 2026 released) AND Coming Soon (upcoming)
+  const [nowPlayingRes, upcomingRes, discover2026Res] = await Promise.all([
+    tmdbFetch<TmdbDiscoverResponse>('/movie/now_playing', {
+      language: 'id-ID',
+      region: 'ID',
+      page: '1',
+    }).catch(() => ({ results: [] })),
+    tmdbFetch<TmdbDiscoverResponse>('/movie/upcoming', {
+      language: 'id-ID',
+      region: 'ID',
+      page: '1',
+    }).catch(() => ({ results: [] })),
+    tmdbFetch<TmdbDiscoverResponse>('/discover/movie', {
+      primary_release_year: '2026',
+      sort_by: 'popularity.desc',
+      include_adult: 'false',
+      include_video: 'false',
+      language: 'id-ID',
+      page: '1',
+    }),
+  ]);
 
-  const candidates = discover.results
-    .filter((m) => Boolean(m.poster_path) && m.release_date?.startsWith('2026'))
-    .slice(0, limit);
+  const seenTmdbIds = new Set<number>();
+  const taggedCandidates: Array<{
+    item: TmdbDiscoverResponse['results'][number];
+    forcedStatus: MovieStatus;
+  }> = [];
 
-  if (candidates.length === 0) {
-    return { importedCount: 0, updatedCount: 0, showtimesCreated: 0, titles: [] as string[] };
+  const pushCandidates = (
+    list: TmdbDiscoverResponse['results'],
+    forcedStatus: MovieStatus,
+    maxCount: number
+  ) => {
+    let added = 0;
+    for (const item of list) {
+      if (added >= maxCount) break;
+      if (!item.poster_path || seenTmdbIds.has(item.id)) continue;
+      seenTmdbIds.add(item.id);
+      taggedCandidates.push({ item, forcedStatus });
+      added += 1;
+    }
+  };
+
+  // 1. Now Showing: prioritize TMDB now_playing + 2026 released popular movies
+  const nowShowingPool = [
+    ...nowPlayingRes.results,
+    ...discover2026Res.results.filter(
+      (m) => m.release_date && m.release_date <= todayIso
+    ),
+  ];
+  pushCandidates(nowShowingPool, MovieStatus.now_showing, nowShowingQuota);
+
+  // 2. Coming Soon: prioritize TMDB upcoming + 2026 unreleased movies
+  const comingSoonPool = [
+    ...upcomingRes.results.filter(
+      (m) => m.release_date && m.release_date > todayIso
+    ),
+    ...discover2026Res.results.filter(
+      (m) => m.release_date && m.release_date > todayIso
+    ),
+    ...upcomingRes.results,
+  ];
+  pushCandidates(comingSoonPool, MovieStatus.coming_soon, comingSoonQuota);
+
+  if (taggedCandidates.length === 0) {
+    return {
+      importedCount: 0,
+      updatedCount: 0,
+      nowShowingCount: 0,
+      comingSoonCount: 0,
+      showtimesCreated: 0,
+      titles: [] as string[],
+    };
   }
 
   // Fetch full details in parallel
   const details = await Promise.all(
-    candidates.map(async (item) => {
+    taggedCandidates.map(async ({ item, forcedStatus }) => {
       const idDetail = await tmdbFetch<TmdbMovieDetail>(`/movie/${item.id}`, {
         language: 'id-ID',
         append_to_response: 'credits,videos,release_dates',
@@ -192,7 +254,7 @@ export async function importMoviesFromTmdb2026(options?: {
         }
       }
 
-      return idDetail;
+      return { detail: idDetail, forcedStatus };
     })
   );
 
@@ -203,16 +265,27 @@ export async function importMoviesFromTmdb2026(options?: {
 
   let importedCount = 0;
   let updatedCount = 0;
+  let nowShowingCount = 0;
+  let comingSoonCount = 0;
   const savedNowShowing: MovieDoc[] = [];
   const titles: string[] = [];
 
   for (let i = 0; i < details.length; i++) {
-    const d = details[i]!;
+    const { detail: d, forcedStatus } = details[i]!;
     const title = (d.title || d.original_title || 'Untitled 2026').slice(0, 200);
     const slug = slugify(title) || `tmdb-${d.id}`;
     const releaseDate = new Date(d.release_date || '2026-06-01');
-    const status =
-      releaseDate <= now ? MovieStatus.now_showing : MovieStatus.coming_soon;
+    const status = forcedStatus;
+    const rating =
+      typeof d.vote_average === 'number' && d.vote_average > 0
+        ? Math.round(d.vote_average * 10) / 10
+        : null;
+
+    if (status === MovieStatus.now_showing) {
+      nowShowingCount += 1;
+    } else {
+      comingSoonCount += 1;
+    }
 
     const genre =
       d.genres.length > 0
@@ -257,8 +330,9 @@ export async function importMoviesFromTmdb2026(options?: {
       spineColor: SPINE_PALETTE[i % SPINE_PALETTE.length]!,
       trailerUrl: pickTrailerUrl(d, title),
       releaseDate,
+      rating,
       status,
-      isPopular: i < 5,
+      isPopular: i < 6,
       updatedAt: now,
     };
 
@@ -367,8 +441,21 @@ export async function importMoviesFromTmdb2026(options?: {
     action: 'MOVIES_IMPORTED_TMDB_2026',
     entityType: 'movie',
     entityId: 'tmdb-2026',
-    metadata: { importedCount, updatedCount, showtimesCreated },
+    metadata: {
+      importedCount,
+      updatedCount,
+      nowShowingCount,
+      comingSoonCount,
+      showtimesCreated,
+    },
   });
 
-  return { importedCount, updatedCount, showtimesCreated, titles };
+  return {
+    importedCount,
+    updatedCount,
+    nowShowingCount,
+    comingSoonCount,
+    showtimesCreated,
+    titles,
+  };
 }

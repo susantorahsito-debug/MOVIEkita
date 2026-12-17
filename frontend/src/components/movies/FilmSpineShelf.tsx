@@ -10,6 +10,7 @@ import {
   LayoutGrid,
   Library,
   Film,
+  Star,
 } from 'lucide-react';
 import { Movie } from '@/lib/types';
 import { EditorialButton } from '@/components/motion/EditorialButton';
@@ -293,13 +294,21 @@ export function FilmSpineShelf({
                           spineColor={movie.spineColor}
                         />
                         <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent" />
-                        <div className="absolute top-3 left-3 right-3 flex items-center justify-between">
+                        <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-1.5">
                           <span className="bg-[#E64B33] text-white font-mono text-[10px] uppercase tracking-[0.16em] px-2 py-0.5">
                             {movie.status === 'now_showing' ? 'TAYANG' : 'SEGERA'}
                           </span>
-                          <span className="bg-black/75 border border-white/25 text-white font-mono text-[10px] px-2 py-0.5">
-                            {movie.ageRating}
-                          </span>
+                          <div className="flex items-center gap-1">
+                            {typeof movie.rating === 'number' && movie.rating > 0 && (
+                              <span className="inline-flex items-center gap-1 bg-black/80 border border-[#F59E0B]/50 text-[#FBBF24] font-mono text-[10px] px-2 py-0.5">
+                                <Star className="w-2.5 h-2.5 fill-[#FBBF24]" />
+                                {movie.rating.toFixed(1)}
+                              </span>
+                            )}
+                            <span className="bg-black/75 border border-white/25 text-white font-mono text-[10px] px-2 py-0.5">
+                              {movie.ageRating}
+                            </span>
+                          </div>
                         </div>
                         <div className="absolute bottom-3 left-3 right-3">
                           <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#E64B33]">
@@ -355,9 +364,14 @@ export function FilmSpineShelf({
                     <h3 className="font-serif text-3xl lg:text-4xl text-white">
                       {activeMovie.title}
                     </h3>
-                    <p className="mt-1.5 font-mono text-[11px] uppercase tracking-[0.2em] text-[#E64B33]">
-                      {activeMovie.genre} · {activeMovie.durationMinutes} MENIT ·{' '}
-                      {activeMovie.ageRating}
+                    <p className="mt-1.5 font-mono text-[11px] uppercase tracking-[0.2em] text-[#E64B33] flex flex-wrap items-center justify-center gap-x-2 gap-y-1">
+                      <span>{activeMovie.genre} · {activeMovie.durationMinutes} MENIT · {activeMovie.ageRating}</span>
+                      {typeof activeMovie.rating === 'number' && activeMovie.rating > 0 && (
+                        <span className="inline-flex items-center gap-1 text-[#FBBF24]">
+                          <Star className="w-3 h-3 fill-[#FBBF24]" />
+                          {activeMovie.rating.toFixed(1)}/10
+                        </span>
+                      )}
                     </p>
                     <div className="mt-5 flex justify-center">
                       <EditorialButton
@@ -401,9 +415,17 @@ export function FilmSpineShelf({
                     <span className="absolute top-3 left-3 bg-[#E64B33] text-white font-mono text-[10px] uppercase tracking-[0.16em] px-2 py-0.5">
                       {movie.status === 'now_showing' ? 'TAYANG' : 'SEGERA'}
                     </span>
-                    <span className="absolute top-3 right-3 bg-black/80 border border-white/25 text-white font-mono text-[10px] px-2 py-0.5">
-                      {movie.ageRating}
-                    </span>
+                    <div className="absolute top-3 right-3 flex items-center gap-1">
+                      {typeof movie.rating === 'number' && movie.rating > 0 && (
+                        <span className="inline-flex items-center gap-1 bg-black/80 border border-[#F59E0B]/50 text-[#FBBF24] font-mono text-[10px] px-2 py-0.5">
+                          <Star className="w-2.5 h-2.5 fill-[#FBBF24]" />
+                          {movie.rating.toFixed(1)}
+                        </span>
+                      )}
+                      <span className="bg-black/80 border border-white/25 text-white font-mono text-[10px] px-2 py-0.5">
+                        {movie.ageRating}
+                      </span>
+                    </div>
                   </div>
                   <div className="p-4 flex-1 flex flex-col justify-between">
                     <div>
@@ -442,9 +464,17 @@ export function FilmSpineShelf({
                 <span className="absolute top-3 left-3 bg-[#E64B33] text-white font-mono text-[10px] uppercase tracking-[0.16em] px-2 py-0.5">
                   {movie.status === 'now_showing' ? 'SEDANG TAYANG' : 'SEGERA TAYANG'}
                 </span>
-                <span className="absolute top-3 right-3 bg-black/80 border border-white/25 text-white font-mono text-[10px] px-2 py-0.5">
-                  {movie.ageRating}
-                </span>
+                <div className="absolute top-3 right-3 flex items-center gap-1">
+                  {typeof movie.rating === 'number' && movie.rating > 0 && (
+                    <span className="inline-flex items-center gap-1 bg-black/80 border border-[#F59E0B]/50 text-[#FBBF24] font-mono text-[10px] px-2 py-0.5">
+                      <Star className="w-2.5 h-2.5 fill-[#FBBF24]" />
+                      {movie.rating.toFixed(1)}
+                    </span>
+                  )}
+                  <span className="bg-black/80 border border-white/25 text-white font-mono text-[10px] px-2 py-0.5">
+                    {movie.ageRating}
+                  </span>
+                </div>
               </div>
               <div className="p-5 flex-1 flex flex-col justify-between">
                 <div>

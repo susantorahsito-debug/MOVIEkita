@@ -104,6 +104,7 @@ export interface MovieDoc {
   spineColor: string | null;
   trailerUrl: string;
   releaseDate: Date;
+  rating?: number | null;
   status: MovieStatus;
   isPopular: boolean;
   createdAt: Date;

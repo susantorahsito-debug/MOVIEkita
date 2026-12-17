@@ -297,6 +297,7 @@ export async function adminCreateMovie(
     spineColor: input.spineColor || '#E64B33',
     trailerUrl: input.trailerUrl,
     releaseDate: new Date(input.releaseDate),
+    rating: input.rating ?? null,
     status: input.status as MovieStatus,
     isPopular: input.isPopular,
     createdAt: now,
@@ -343,6 +344,7 @@ export async function adminUpdateMovie(
     ...(input.spineColor !== undefined ? { spineColor: input.spineColor } : {}),
     ...(input.trailerUrl !== undefined ? { trailerUrl: input.trailerUrl } : {}),
     ...(input.releaseDate !== undefined ? { releaseDate: new Date(input.releaseDate) } : {}),
+    ...(input.rating !== undefined ? { rating: input.rating } : {}),
     ...(input.status !== undefined ? { status: input.status as MovieStatus } : {}),
     ...(input.isPopular !== undefined ? { isPopular: input.isPopular } : {}),
   };

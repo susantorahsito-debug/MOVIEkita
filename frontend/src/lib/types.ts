@@ -15,6 +15,7 @@ export interface Movie {
   spineColor: string | null;
   trailerUrl: string;
   releaseDate: string;
+  rating?: number | null;
   status: MovieStatus;
   isPopular: boolean;
   upcomingShowtimeCount?: number;

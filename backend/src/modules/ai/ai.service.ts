@@ -257,11 +257,12 @@ export async function runCinemaConcierge(
               limit: 8,
             });
             for (const m of res.items.slice(0, 4)) {
+              const ratingPart = m.rating ? ` · ★ ${m.rating.toFixed(1)}` : '';
               pushRec({
                 type: 'movie',
                 id: m.id,
                 title: m.title,
-                subtitle: `${m.genre} · ${m.ageRating}`,
+                subtitle: `${m.genre} · ${m.ageRating}${ratingPart}`,
                 meta: `${m.durationMinutes} menit · Sutradara ${m.director}`,
                 href: `/movies/${m.slug}`,
                 posterUrl: m.posterUrl,
@@ -272,6 +273,7 @@ export async function runCinemaConcierge(
               title: m.title,
               genre: m.genre,
               ageRating: m.ageRating,
+              rating: m.rating ?? null,
               durationMinutes: m.durationMinutes,
               director: m.director,
               status: m.status,

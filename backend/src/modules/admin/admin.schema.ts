@@ -14,6 +14,7 @@ export const createMovieSchema = z.object({
   spineColor: z.string().trim().max(32).optional().nullable(),
   trailerUrl: z.string().trim().url('URL trailer tidak valid.'),
   releaseDate: z.string().trim().min(4, 'Tanggal rilis wajib diisi.'),
+  rating: z.coerce.number().min(0).max(10).optional().nullable(),
   status: z.enum(['now_showing', 'coming_soon', 'archived']).default('now_showing'),
   isPopular: z.boolean().default(false),
 });

@@ -12,6 +12,7 @@ import {
   Film,
   Calendar,
   AlertCircle,
+  Star,
 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
 import {
@@ -159,6 +160,12 @@ export default function MovieDetailPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-6 border-y border-[#141414]/15 py-4 font-mono text-xs uppercase tracking-[0.14em] text-[#555550]">
+              {typeof movie.rating === 'number' && movie.rating > 0 && (
+                <span className="inline-flex items-center gap-1.5 text-[#141414] font-semibold">
+                  <Star className="w-4 h-4 text-[#D97706] fill-[#F59E0B]" />
+                  {movie.rating.toFixed(1)} / 10
+                </span>
+              )}
               <span className="inline-flex items-center gap-2">
                 <Clock className="w-4 h-4 text-[#E64B33]" />
                 {formatDuration(movie.durationMinutes)}

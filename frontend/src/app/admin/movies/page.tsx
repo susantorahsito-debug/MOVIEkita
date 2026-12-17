@@ -84,13 +84,15 @@ export default function AdminMoviesPage() {
       const res = await apiFetch<{
         importedCount: number;
         updatedCount: number;
+        nowShowingCount?: number;
+        comingSoonCount?: number;
         showtimesCreated: number;
       }>('/admin/movies/import-tmdb', {
         method: 'POST',
-        body: JSON.stringify({ limit: 10 }),
+        body: JSON.stringify({ limit: 12 }),
       });
       setImportSuccess(
-        `Berhasil import film 2026 dari TMDB: ${res.importedCount} film baru, ${res.updatedCount} diperbarui, ${res.showtimesCreated} jadwal tayang ditambahkan.`
+        `Berhasil import dari TMDB: ${res.importedCount} film baru, ${res.updatedCount} diperbarui (${res.nowShowingCount ?? 0} sedang tayang, ${res.comingSoonCount ?? 0} segera tayang), ${res.showtimesCreated} jadwal tayang ditambahkan.`
       );
       await loadMovies();
     } catch (err) {
@@ -288,7 +290,14 @@ export default function AdminMoviesPage() {
                       />
                       <div>
                         <p className="font-serif text-base text-white">{m.title}</p>
-                        <p className="text-[11px] text-[#A7AFBD]">{m.director}</p>
+                        <p className="text-[11px] text-[#A7AFBD]">
+                          {m.director}
+                          {typeof m.rating === 'number' && m.rating > 0 ? (
+                            <span className="ml-2 font-mono text-[#FBBF24]">
+                              ★ {m.rating.toFixed(1)}/10
+                            </span>
+                          ) : null}
+                        </p>
                       </div>
                     </div>
                   </td>
