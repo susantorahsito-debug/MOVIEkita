@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit",
     "start": "tsx src/server.ts",
     "db:seed": "tsx src/scripts/seed.ts",
+    "db:import-tmdb": "tsx src/scripts/import-tmdb-2026.ts",
     "test": "tsx --test tests/security-and-logic.test.ts",
     "test:e2e": "tsx --test tests/e2e-concurrency.integration.ts"
   },

@@ -18,4 +18,5 @@ export const env = {
   aiGatewayModel: process.env.AI_GATEWAY_MODEL || 'google/gemini-2.5-flash',
   geminiApiKey: process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY || '',
   geminiModel: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+  tmdbApiKey: process.env.TMDB_API_KEY || '',
 };

@@ -10,6 +10,7 @@ import {
   X,
   AlertCircle,
   Loader2,
+  Download,
 } from 'lucide-react';
 import { apiFetch, ApiClientError } from '@/lib/api';
 import { Movie, MovieStatus } from '@/lib/types';
@@ -48,6 +49,8 @@ export default function AdminMoviesPage() {
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [importingTmdb, setImportingTmdb] = useState(false);
+  const [importSuccess, setImportSuccess] = useState<string | null>(null);
 
   const loadMovies = useCallback(async () => {
     setLoading(true);
@@ -72,6 +75,34 @@ export default function AdminMoviesPage() {
   useEffect(() => {
     loadMovies();
   }, [loadMovies]);
+
+  const handleImportTmdb = async () => {
+    setImportingTmdb(true);
+    setErrorMsg(null);
+    setImportSuccess(null);
+    try {
+      const res = await apiFetch<{
+        importedCount: number;
+        updatedCount: number;
+        showtimesCreated: number;
+      }>('/admin/movies/import-tmdb', {
+        method: 'POST',
+        body: JSON.stringify({ limit: 10 }),
+      });
+      setImportSuccess(
+        `Berhasil import film 2026 dari TMDB: ${res.importedCount} film baru, ${res.updatedCount} diperbarui, ${res.showtimesCreated} jadwal tayang ditambahkan.`
+      );
+      await loadMovies();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiClientError
+          ? err.message
+          : 'Gagal mengimpor film 2026 dari TMDB.'
+      );
+    } finally {
+      setImportingTmdb(false);
+    }
+  };
 
   const openCreate = () => {
     setEditingId(null);
@@ -159,14 +190,29 @@ export default function AdminMoviesPage() {
       title="Manajemen Film"
       subtitle="CRUD KATALOG FILM"
       actions={
-        <button
-          type="button"
-          onClick={openCreate}
-          className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.16em] px-4 py-2.5 bg-[#E64B33] text-white hover:bg-[#F04438] cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          TAMBAH FILM
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleImportTmdb}
+            disabled={importingTmdb}
+            className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.16em] px-4 py-2.5 border border-white/25 bg-[#161616] text-white hover:border-[#E64B33] disabled:opacity-50 cursor-pointer"
+          >
+            {importingTmdb ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Download className="w-4 h-4 text-[#E64B33]" />
+            )}
+            {importingTmdb ? 'MENGIMPOR 2026...' : 'IMPORT FILM 2026 (TMDB)'}
+          </button>
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.16em] px-4 py-2.5 bg-[#E64B33] text-white hover:bg-[#F04438] cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            TAMBAH FILM
+          </button>
+        </div>
       }
     >
       {/* Filters */}
@@ -192,6 +238,15 @@ export default function AdminMoviesPage() {
           <option value="archived">Diarsipkan</option>
         </select>
       </div>
+
+      {importSuccess && (
+        <div
+          role="status"
+          className="mb-6 flex items-start gap-2.5 border border-[#22C55E]/50 bg-[#22C55E]/10 px-4 py-3 text-sm text-[#DCFCE7]"
+        >
+          <span>{importSuccess}</span>
+        </div>
+      )}
 
       {errorMsg && (
         <div

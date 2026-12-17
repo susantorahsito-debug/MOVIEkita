@@ -39,6 +39,7 @@ import {
   getDashboardSummary,
   listAuditLogs,
 } from './admin.service';
+import { importMoviesFromTmdb2026 } from '../movies/tmdb.service';
 
 export const adminRouter = Router();
 
@@ -87,6 +88,23 @@ adminRouter.post('/movies', async (req: Request, res: Response, next: NextFuncti
     next(err);
   }
 });
+
+adminRouter.post(
+  '/movies/import-tmdb',
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const limit = Number(req.body?.limit || 10);
+      const result = await importMoviesFromTmdb2026({
+        limit,
+        actorId: req.user!.userId,
+        createShowtimes: true,
+      });
+      res.status(200).json({ data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 adminRouter.get('/movies/:id', async (req: Request, res: Response, next: NextFunction) => {
   try {
