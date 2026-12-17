@@ -5,12 +5,16 @@ import { listShowtimes } from '../showtimes/showtimes.service';
 import { listCinemas } from '../cinemas/cinemas.service';
 import { ConciergeRequestInput } from './ai.schema';
 
-// Load ESM-only `ai` package dynamically so CommonJS serverless bundles never hit ERR_REQUIRE_ESM.
-// Keep a static reference in an unreachable branch so @vercel/nft bundles `node_modules/ai`.
+// Load ESM-only `ai` and `@ai-sdk/google` packages dynamically so CommonJS serverless bundles never hit ERR_REQUIRE_ESM.
+// Keep static references in an unreachable branch so @vercel/nft bundles both packages.
 if (process.env.__VERCEL_NFT_TRACE_ONLY__ === '1') {
   void import('ai');
+  void import('@ai-sdk/google');
 }
 const loadAiSdk = new Function('return import("ai")') as () => Promise<typeof import('ai')>;
+const loadGoogleProvider = new Function('return import("@ai-sdk/google")') as () => Promise<
+  typeof import('@ai-sdk/google')
+>;
 
 export interface ConciergeRecommendation {
   type: 'movie' | 'showtime';
@@ -26,7 +30,7 @@ export interface ConciergeRecommendation {
 export interface ConciergeResponse {
   reply: string;
   recommendations: ConciergeRecommendation[];
-  mode: 'ai-gateway' | 'smart-fallback';
+  mode: 'gemini' | 'ai-gateway' | 'smart-fallback';
 }
 
 function formatWibTime(date: Date): string {
@@ -188,11 +192,12 @@ export async function runCinemaConcierge(
   const lastUserMsg =
     [...input.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
 
+  const hasGeminiKey = Boolean(env.geminiApiKey);
   const hasGatewayAuth = Boolean(
     process.env.VERCEL_OIDC_TOKEN || process.env.AI_GATEWAY_API_KEY
   );
 
-  if (!hasGatewayAuth) {
+  if (!hasGeminiKey && !hasGatewayAuth) {
     return runSmartFallback(lastUserMsg);
   }
 
@@ -208,14 +213,27 @@ export async function runCinemaConcierge(
 
   try {
     const { generateText, stepCountIs, tool } = await loadAiSdk();
+
+    let model: Parameters<typeof generateText>[0]['model'];
+    let activeMode: 'gemini' | 'ai-gateway' = 'ai-gateway';
+
+    if (hasGeminiKey) {
+      const { createGoogleGenerativeAI } = await loadGoogleProvider();
+      const google = createGoogleGenerativeAI({ apiKey: env.geminiApiKey });
+      model = google(env.geminiModel);
+      activeMode = 'gemini';
+    } else {
+      model = env.aiGatewayModel;
+    }
+
     const result = await generateText({
-      model: env.aiGatewayModel,
+      model,
       stopWhen: stepCountIs(4),
       system: [
-        'Anda adalah MOVIEkita Cinema Concierge, asisten bioskop digital berbahasa Indonesia yang ramah, ringkas, dan elegan.',
-        'Selalu gunakan tools (searchMovies, searchShowtimes, listCinemas) untuk mengambil data film, jadwal tayang, harga, dan bioskop real-time dari database Firestore MOVIEkita. Jangan pernah mengarang judul film, jam tayang, atau harga.',
-        'Berikan jawaban maksimal 3-4 kalimat ringkas dalam bahasa Indonesia yang natural. Sebutkan judul film, kota/bioskop, jam tayang (WIB), dan harga jika relevan.',
-        'Jangan menuliskan URL mentah di dalam teks karena kartu rekomendasi yang bisa diklik akan ditampilkan otomatis di bawah jawaban Anda.',
+        'Anda adalah MOVIEkita Cinema Concierge, asisten bioskop digital berbahasa Indonesia yang ramah, cerdas, ringkas, dan elegan.',
+        'Anda dapat menjawab pertanyaan bebas seputar dunia film, rekomendasi berdasarkan suasana hati/teman menonton (keluarga, pasangan, teman), perbandingan film, maupun pertanyaan seputar layanan MOVIEkita (penguncian kursi atomik 7 menit, pembayaran QRIS & Virtual Account BCA/Mandiri/BRI, biaya admin Rp5.000, tambahan kursi VIP +Rp15.000, dan E-Ticket QR).',
+        'Setiap kali user menanyakan film, sinopsis, sutradara, pemain, jadwal tayang, ketersediaan kursi, harga, atau lokasi bioskop MOVIEkita, SELALU panggil tools (searchMovies, searchShowtimes, listCinemas) agar data real-time dari Firestore akurat dan kartu rekomendasi tampil di UI. Jangan pernah mengarang judul film, jam tayang, atau harga yang tidak ada di katalog.',
+        'Berikan jawaban natural, ramah, dan ringkas (maksimal 4-5 kalimat) dalam bahasa Indonesia. Jangan menuliskan URL mentah karena kartu rekomendasi yang bisa diklik akan tampil otomatis di bawah jawaban Anda.',
       ].join(' '),
       messages: input.messages.map((m) => ({
         role: m.role,
@@ -342,7 +360,7 @@ export async function runCinemaConcierge(
     return {
       reply,
       recommendations: collectedRecs,
-      mode: 'ai-gateway',
+      mode: activeMode,
     };
   } catch (err) {
     console.warn('[AI Concierge] Falling back to Firestore smart concierge:', err instanceof Error ? err.message : err);

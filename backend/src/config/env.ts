@@ -16,4 +16,6 @@ export const env = {
   adminFeeIdr: Number(process.env.ADMIN_FEE_IDR || 5000),
   paymentWebhookSecret: process.env.PAYMENT_WEBHOOK_SECRET || 'moviekita-sandbox-webhook-secret',
   aiGatewayModel: process.env.AI_GATEWAY_MODEL || 'google/gemini-2.5-flash',
+  geminiApiKey: process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY || '',
+  geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
 };
