@@ -8,6 +8,7 @@ import { useAuth } from '@/context/AuthContext';
 import { ApiClientError } from '@/lib/api';
 import { MaskedText } from '@/components/motion/MaskedText';
 import { EditorialButton } from '@/components/motion/EditorialButton';
+import { GoogleAuthButton } from '@/components/auth/GoogleAuthButton';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -78,7 +79,27 @@ export default function LoginPage() {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="mt-7 space-y-5" noValidate>
+        <div className="mt-7">
+          <GoogleAuthButton
+            mode="login"
+            disabled={submitting}
+            onSuccess={() => {
+              setErrorMessage(null);
+              router.push('/profile');
+            }}
+            onError={(msg) => setErrorMessage(msg)}
+          />
+        </div>
+
+        <div className="my-6 flex items-center gap-3">
+          <div className="h-px flex-1 bg-white/15" />
+          <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#A7AFBD]">
+            ATAU DENGAN EMAIL
+          </span>
+          <div className="h-px flex-1 bg-white/15" />
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-5" noValidate>
           <div>
             <label
               htmlFor="email"

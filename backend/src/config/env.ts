@@ -11,6 +11,7 @@ export const env = {
   firebasePrivateKey: process.env.FIREBASE_PRIVATE_KEY || '',
   jwtSecret: process.env.JWT_SECRET || 'moviekita-dev-jwt-secret-change-in-prod',
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
+  googleClientId: process.env.GOOGLE_CLIENT_ID || '',
   frontendUrl: process.env.FRONTEND_URL || 'http://localhost:3000',
   seatHoldMinutes: Number(process.env.SEAT_HOLD_MINUTES || 7),
   adminFeeIdr: Number(process.env.ADMIN_FEE_IDR || 5000),

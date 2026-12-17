@@ -8,6 +8,7 @@ import { useAuth } from '@/context/AuthContext';
 import { ApiClientError } from '@/lib/api';
 import { MaskedText } from '@/components/motion/MaskedText';
 import { EditorialButton } from '@/components/motion/EditorialButton';
+import { GoogleAuthButton } from '@/components/auth/GoogleAuthButton';
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -110,7 +111,30 @@ export default function RegisterPage() {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="mt-7 space-y-4" noValidate>
+        <div className="mt-7">
+          <GoogleAuthButton
+            mode="register"
+            disabled={submitting}
+            onSuccess={() => {
+              setErrorMessage(null);
+              router.push('/profile');
+            }}
+            onError={(msg) => setErrorMessage(msg)}
+          />
+          <p className="mt-2 text-[11px] text-[#A7AFBD] text-center">
+            Daftar otomatis dan langsung masuk menggunakan akun Gmail Anda.
+          </p>
+        </div>
+
+        <div className="my-6 flex items-center gap-3">
+          <div className="h-px flex-1 bg-white/15" />
+          <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#A7AFBD]">
+            ATAU DAFTAR MANUAL
+          </span>
+          <div className="h-px flex-1 bg-white/15" />
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4" noValidate>
           <div>
             <label
               htmlFor="name"

@@ -1,12 +1,14 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import {
   forgotPasswordSchema,
+  googleAuthSchema,
   loginSchema,
   registerSchema,
   resetPasswordSchema,
   updateProfileSchema,
 } from './auth.schema';
 import {
+  authenticateWithGoogle,
   getCurrentUser,
   loginUser,
   registerUser,
@@ -28,6 +30,28 @@ function setSessionCookie(res: Response, token: string): void {
     path: '/',
   });
 }
+
+authRouter.get('/providers', (_req: Request, res: Response) => {
+  res.status(200).json({
+    data: {
+      google: {
+        enabled: Boolean(env.googleClientId),
+        clientId: env.googleClientId || null,
+      },
+    },
+  });
+});
+
+authRouter.post('/google', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const parsed = googleAuthSchema.parse(req.body);
+    const { user, token, isNewUser } = await authenticateWithGoogle(parsed.credential);
+    setSessionCookie(res, token);
+    res.status(isNewUser ? 201 : 200).json({ data: { user, isNewUser } });
+  } catch (err) {
+    next(err);
+  }
+});
 
 authRouter.post('/register', async (req: Request, res: Response, next: NextFunction) => {
   try {

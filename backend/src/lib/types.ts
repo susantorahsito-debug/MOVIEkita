@@ -73,9 +73,12 @@ export interface UserDoc {
   id: string;
   name: string;
   email: string;
-  passwordHash: string;
+  passwordHash: string | null;
   phone: string | null;
   role: UserRole;
+  authProvider?: 'local' | 'google';
+  googleId?: string | null;
+  avatarUrl?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }

@@ -11,7 +11,7 @@ import {
   deriveTicketQrToken,
   hashQrToken,
 } from '../src/modules/tickets/ticketToken.util';
-import { registerSchema } from '../src/modules/auth/auth.schema';
+import { googleAuthSchema, registerSchema } from '../src/modules/auth/auth.schema';
 import { createBookingSchema } from '../src/modules/bookings/bookings.schema';
 
 describe('MOVIEkita Unit & Security Contract Tests', () => {
@@ -84,6 +84,17 @@ describe('MOVIEkita Unit & Security Contract Tests', () => {
         password: 'Password123',
       });
       assert.equal(valid.success, true);
+    });
+
+    it('validates googleAuthSchema credential payload', () => {
+      assert.equal(googleAuthSchema.safeParse({ credential: '' }).success, false);
+      assert.equal(googleAuthSchema.safeParse({ credential: 'short' }).success, false);
+      assert.equal(
+        googleAuthSchema.safeParse({
+          credential: 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.valid.token',
+        }).success,
+        true
+      );
     });
 
     it('enforces seat limits and uniqueness in createBookingSchema', () => {
@@ -210,6 +221,24 @@ describe('MOVIEkita Unit & Security Contract Tests', () => {
       assert.equal(res.status, 400);
       const body = (await res.json()) as { error: { code: string } };
       assert.equal(body.error.code, 'VALIDATION_ERROR');
+    });
+
+    it('returns auth providers config on GET /api/auth/providers and validates POST /api/auth/google', async () => {
+      const providersRes = await fetch(`${baseUrl}/api/auth/providers`);
+      assert.equal(providersRes.status, 200);
+      const providersBody = (await providersRes.json()) as {
+        data: { google: { enabled: boolean; clientId: string | null } };
+      };
+      assert.equal(typeof providersBody.data.google.enabled, 'boolean');
+
+      const badRes = await fetch(`${baseUrl}/api/auth/google`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ credential: 'short' }),
+      });
+      assert.equal(badRes.status, 400);
+      const badBody = (await badRes.json()) as { error: { code: string } };
+      assert.equal(badBody.error.code, 'VALIDATION_ERROR');
     });
 
     it('returns standardized 404 JSON envelope on unknown routes', async () => {

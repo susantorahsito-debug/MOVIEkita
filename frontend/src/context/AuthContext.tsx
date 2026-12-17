@@ -9,6 +9,8 @@ export interface AuthUser {
   email: string;
   phone: string | null;
   role: 'customer' | 'admin';
+  authProvider?: 'local' | 'google';
+  avatarUrl?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -23,6 +25,7 @@ interface AuthContextValue {
     password: string;
     phone?: string;
   }) => Promise<AuthUser>;
+  loginWithGoogle: (credential: string) => Promise<{ user: AuthUser; isNewUser: boolean }>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
@@ -69,6 +72,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const loginWithGoogle = useCallback(async (credential: string) => {
+    const data = await apiFetch<{ user: AuthUser; isNewUser: boolean }>('/auth/google', {
+      method: 'POST',
+      body: JSON.stringify({ credential }),
+    });
+    setUser(data.user);
+    return data;
+  }, []);
+
   const logout = useCallback(async () => {
     try {
       await apiFetch<void>('/auth/logout', { method: 'POST' });
@@ -78,8 +90,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const contextValue = useMemo(
-    () => ({ user, loading, login, register, logout, refreshUser }),
-    [user, loading, login, register, logout, refreshUser]
+    () => ({ user, loading, login, register, loginWithGoogle, logout, refreshUser }),
+    [user, loading, login, register, loginWithGoogle, logout, refreshUser]
   );
 
   return (

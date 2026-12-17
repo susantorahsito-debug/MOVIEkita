@@ -51,3 +51,7 @@ export const resetPasswordSchema = z.object({
   token: z.string().trim().min(10, 'Token reset tidak valid.'),
   newPassword: passwordSchema,
 });
+
+export const googleAuthSchema = z.object({
+  credential: z.string().trim().min(20, 'Token kredensial Google tidak valid.'),
+});

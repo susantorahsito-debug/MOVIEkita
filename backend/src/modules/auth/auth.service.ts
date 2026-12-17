@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
+import { OAuth2Client } from 'google-auth-library';
 import { COLLECTIONS, getDb } from '../../lib/firebase';
 import { docToData, snapToList } from '../../lib/firestore-helpers';
 import { PasswordResetTokenDoc, UserDoc, UserRole } from '../../lib/types';
@@ -8,6 +9,14 @@ import { signSessionToken } from '../../middlewares/auth';
 import { env } from '../../config/env';
 
 const BCRYPT_ROUNDS = 12;
+let googleOAuthClient: OAuth2Client | null = null;
+
+function getGoogleOAuthClient(): OAuth2Client {
+  if (!googleOAuthClient) {
+    googleOAuthClient = new OAuth2Client(env.googleClientId);
+  }
+  return googleOAuthClient;
+}
 
 function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
@@ -24,6 +33,8 @@ function toPublicUser(user: UserDoc) {
     email: user.email,
     phone: user.phone,
     role: user.role,
+    authProvider: user.authProvider ?? 'local',
+    avatarUrl: user.avatarUrl ?? null,
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };
@@ -59,6 +70,9 @@ export async function registerUser(input: {
     passwordHash,
     phone: input.phone && input.phone.trim().length > 0 ? input.phone.trim() : null,
     role: UserRole.customer,
+    authProvider: 'local',
+    googleId: null,
+    avatarUrl: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -86,6 +100,14 @@ export async function loginUser(input: { email: string; password: string }) {
     throw new AppError(401, 'INVALID_CREDENTIALS', 'Email atau password tidak sesuai.');
   }
 
+  if (!user.passwordHash) {
+    throw new AppError(
+      401,
+      'GOOGLE_ACCOUNT_ONLY',
+      'Akun ini terdaftar menggunakan Google. Silakan masuk dengan tombol Google atau atur password melalui Lupa Password.'
+    );
+  }
+
   const valid = await bcrypt.compare(input.password, user.passwordHash);
   if (!valid) {
     throw new AppError(401, 'INVALID_CREDENTIALS', 'Email atau password tidak sesuai.');
@@ -95,6 +117,123 @@ export async function loginUser(input: { email: string; password: string }) {
   return {
     token,
     user: toPublicUser(user),
+  };
+}
+
+export async function authenticateWithGoogle(credential: string) {
+  if (!env.googleClientId) {
+    throw new AppError(
+      503,
+      'GOOGLE_AUTH_NOT_CONFIGURED',
+      'Autentikasi Google belum dikonfigurasi di server. Hubungi administrator.'
+    );
+  }
+
+  let payload: {
+    sub?: string;
+    email?: string;
+    email_verified?: boolean;
+    name?: string;
+    picture?: string;
+  } | undefined;
+
+  try {
+    const client = getGoogleOAuthClient();
+    const ticket = await client.verifyIdToken({
+      idToken: credential,
+      audience: env.googleClientId,
+    });
+    payload = ticket.getPayload();
+  } catch {
+    throw new AppError(
+      401,
+      'INVALID_GOOGLE_TOKEN',
+      'Token autentikasi Google tidak valid atau sudah kedaluwarsa. Silakan coba lagi.'
+    );
+  }
+
+  if (!payload || !payload.sub || !payload.email) {
+    throw new AppError(
+      401,
+      'INVALID_GOOGLE_TOKEN',
+      'Data akun Google tidak lengkap. Silakan coba lagi.'
+    );
+  }
+
+  if (!payload.email_verified) {
+    throw new AppError(
+      403,
+      'GOOGLE_EMAIL_UNVERIFIED',
+      'Email Google Anda belum terverifikasi. Gunakan akun Gmail yang terverifikasi.'
+    );
+  }
+
+  const db = getDb();
+  const email = normalizeEmail(payload.email);
+  const googleId = payload.sub;
+  const displayName = (payload.name || email.split('@')[0] || 'Pengguna MOVIEkita')
+    .trim()
+    .slice(0, 120);
+  const avatarUrl = payload.picture || null;
+  const now = new Date();
+
+  const existingSnap = await db
+    .collection(COLLECTIONS.users)
+    .where('email', '==', email)
+    .limit(1)
+    .get();
+
+  const existingUser = snapToList<UserDoc>(existingSnap.docs)[0];
+
+  if (existingUser) {
+    const updates: Partial<UserDoc> = {
+      updatedAt: now,
+    };
+
+    if (!existingUser.googleId) {
+      updates.googleId = googleId;
+    }
+    if (avatarUrl && !existingUser.avatarUrl) {
+      updates.avatarUrl = avatarUrl;
+    }
+
+    await db.collection(COLLECTIONS.users).doc(existingUser.id).update(updates);
+
+    const updatedUser: UserDoc = {
+      ...existingUser,
+      ...updates,
+    };
+
+    const token = signSessionToken({ userId: updatedUser.id, role: updatedUser.role });
+    return {
+      user: toPublicUser(updatedUser),
+      token,
+      isNewUser: false,
+    };
+  }
+
+  const id = crypto.randomUUID();
+  const newUserDoc: UserDoc = {
+    id,
+    name: displayName,
+    email,
+    passwordHash: null,
+    phone: null,
+    role: UserRole.customer,
+    authProvider: 'google',
+    googleId,
+    avatarUrl,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await db.collection(COLLECTIONS.users).doc(id).set(newUserDoc);
+
+  const token = signSessionToken({ userId: newUserDoc.id, role: newUserDoc.role });
+  return {
+    user: toPublicUser(newUserDoc),
+    token,
+    isNewUser: true,
   };
 }
 
