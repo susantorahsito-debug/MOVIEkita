@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { prisma } from '../../lib/prisma';
+import { COLLECTIONS, getDb } from '../../lib/firebase';
 
 export const healthRouter = Router();
 
@@ -8,6 +8,7 @@ healthRouter.get('/', (_req, res) => {
     data: {
       status: 'ok',
       service: 'moviekita-api',
+      database: 'firestore',
       timestamp: new Date().toISOString(),
     },
   });
@@ -15,11 +16,12 @@ healthRouter.get('/', (_req, res) => {
 
 healthRouter.get('/ready', async (req, res) => {
   try {
-    await prisma.$queryRaw`SELECT 1`;
+    const db = getDb();
+    await db.collection(COLLECTIONS.movies).limit(1).get();
     res.status(200).json({
       data: {
         status: 'ready',
-        database: 'connected',
+        database: 'firestore-connected',
         timestamp: new Date().toISOString(),
       },
     });
@@ -27,7 +29,7 @@ healthRouter.get('/ready', async (req, res) => {
     res.status(503).json({
       error: {
         code: 'DB_UNAVAILABLE',
-        message: 'Database belum terhubung atau tidak siap.',
+        message: 'Database Firestore belum terhubung atau kredensial belum dikonfigurasi.',
         requestId: req.requestId || 'unknown',
       },
     });

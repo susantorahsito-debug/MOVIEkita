@@ -1,6 +1,6 @@
 # MOVIEkita — Cinema Ticketing Web Application (MVP)
 
-Aplikasi pemesanan tiket bioskop berbasis web responsif (**Next.js + React + TypeScript + Tailwind CSS + Express.js + Prisma + PostgreSQL**) dengan desain editorial sinematik (*Cinema Matte Black*, *Editorial Paper*, *Vermilion Red*), **3D Film Spine Shelf**, **Ink-Blot Reveal**, **Atomic Seat Hold (7 menit)**, **Payment Sandbox + Idempotent Webhook**, **E-Ticket QR**, dan **Admin Dashboard**.
+Aplikasi pemesanan tiket bioskop berbasis web responsif (**Next.js + React + TypeScript + Tailwind CSS + Express.js + Firebase Firestore**) dengan desain editorial sinematik (*Cinema Matte Black*, *Editorial Paper*, *Vermilion Red*), **3D Film Spine Shelf**, **Ink-Blot Reveal**, **Atomic Seat Hold (7 menit)**, **Payment Sandbox + Idempotent Webhook**, **E-Ticket QR**, dan **Admin Dashboard**.
 
 ---
 
@@ -28,18 +28,17 @@ Aplikasi pemesanan tiket bioskop berbasis web responsif (**Next.js + React + Typ
 
 ## Cara Menjalankan (Local Development)
 
-### 1. Jalankan PostgreSQL
-```bash
-docker compose up -d
-```
-*(Atau gunakan PostgreSQL lokal pada port `5432` sesuai `backend/.env`.)*
+### 1. Siapkan Firebase Firestore
+1. Buat project di [Firebase Console](https://console.firebase.google.com/) dan aktifkan **Cloud Firestore**.
+2. Buka **Project Settings → Service Accounts → Generate new private key**.
+3. Isi kredensial di `backend/.env` (lihat `backend/.env.example`):
+   - `FIREBASE_SERVICE_ACCOUNT_JSON` *(JSON 1 baris)*, **atau**
+   - `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`.
 
 ### 2. Setup & Jalankan Backend (`http://localhost:4000`)
 ```bash
 cd backend
 npm install
-npx prisma generate
-npx prisma db push
 npm run db:seed
 npm run dev
 ```
@@ -53,6 +52,21 @@ cd frontend
 npm install
 npm run dev
 ```
+
+---
+
+## Deploy ke Vercel (1 Domain via Vercel Services)
+
+Project ini dikonfigurasi dengan `vercel.json` menggunakan **Vercel Services (Beta)** untuk menjalankan `frontend` (Next.js) dan `backend` (Express) pada **1 domain yang sama**:
+- `/api/*` → diarahkan ke `backend` (`backend/src/index.ts`)
+- `/*` → diarahkan ke `frontend` (Next.js)
+
+Tambahkan Environment Variables berikut di Vercel Project Settings:
+- `FIREBASE_SERVICE_ACCOUNT_JSON` *(atau `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`)*
+- `JWT_SECRET` *(string acak kuat)*
+- `PAYMENT_WEBHOOK_SECRET` *(string acak kuat)*
+- `NEXT_PUBLIC_API_URL=/api`
+- *(Opsional untuk demo sandbox pembayaran di Vercel)* `ALLOW_PAYMENT_SANDBOX=true`
 
 ---
 

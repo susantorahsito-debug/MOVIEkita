@@ -19,11 +19,28 @@ import { adminRouter } from './modules/admin/admin.routes';
 export function createApp() {
   const app = express();
 
+  app.set('trust proxy', 1);
   app.use(requestIdMiddleware);
   app.use(helmet());
   app.use(
     cors({
-      origin: env.frontendUrl,
+      origin: (origin, callback) => {
+        if (!origin) {
+          callback(null, true);
+          return;
+        }
+        const allowed = new Set(
+          env.frontendUrl
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        );
+        if (allowed.has(origin) || origin.endsWith('.vercel.app')) {
+          callback(null, true);
+          return;
+        }
+        callback(null, false);
+      },
       credentials: true,
     })
   );

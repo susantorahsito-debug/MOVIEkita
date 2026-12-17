@@ -1,14 +1,30 @@
 import crypto from 'crypto';
+import { COLLECTIONS, getDb } from '../../lib/firebase';
 import {
+  docToData,
+  getDocsMapByIds,
+  queryWhereIn,
+  seatHoldDocId,
+  snapToList,
+} from '../../lib/firestore-helpers';
+import {
+  BookingDoc,
+  BookingSeatDoc,
   BookingSeatStatus,
   BookingStatus,
-  Prisma,
+  CinemaDoc,
+  MovieDoc,
+  PaymentDoc,
+  SeatDoc,
+  SeatHoldDoc,
   SeatHoldStatus,
   SeatType,
+  ShowtimeDoc,
   ShowtimeStatus,
+  StudioDoc,
+  TicketDoc,
   UserRole,
-} from '@prisma/client';
-import { prisma } from '../../lib/prisma';
+} from '../../lib/types';
 import { AppError } from '../../lib/errors';
 import { env } from '../../config/env';
 import { releaseExpiredSeatHolds } from './seatHold.util';
@@ -22,189 +38,284 @@ function generateBookingCode(): string {
 }
 
 export async function createBooking(userId: string, input: CreateBookingInput) {
+  const db = getDb();
   const now = new Date();
   const holdMinutes = Math.min(10, Math.max(5, env.seatHoldMinutes));
   const holdExpiresAt = new Date(now.getTime() + holdMinutes * 60_000);
 
-  try {
-    const booking = await prisma.$transaction(async (tx) => {
-      await releaseExpiredSeatHolds(input.showtimeId, tx);
+  await releaseExpiredSeatHolds(input.showtimeId);
 
-      const showtime = await tx.showtime.findUnique({
-        where: { id: input.showtimeId },
-        include: {
-          movie: { select: { id: true, title: true, slug: true, posterUrl: true } },
-          studio: {
-            include: {
-              cinema: { select: { id: true, name: true, city: true, address: true } },
-            },
-          },
-        },
-      });
+  const uniqueSeatIds = Array.from(new Set(input.seatIds));
+  if (uniqueSeatIds.length !== input.seatIds.length) {
+    throw new AppError(422, 'INVALID_SEAT_SELECTION', 'Terdapat duplikasi pilihan kursi.');
+  }
 
-      if (!showtime) {
-        throw new AppError(404, 'SHOWTIME_NOT_FOUND', 'Jadwal tayang tidak ditemukan.');
-      }
+  return db.runTransaction(async (tx) => {
+    const showtimeRef = db.collection(COLLECTIONS.showtimes).doc(input.showtimeId);
+    const seatRefs = uniqueSeatIds.map((id) => db.collection(COLLECTIONS.seats).doc(id));
+    const holdRefs = uniqueSeatIds.map((id) =>
+      db.collection(COLLECTIONS.seatHolds).doc(seatHoldDocId(input.showtimeId, id))
+    );
 
-      if (showtime.status !== ShowtimeStatus.active || showtime.startsAt <= now) {
-        throw new AppError(
-          409,
-          'SHOWTIME_INACTIVE',
-          'Jadwal tayang sudah tidak aktif atau telah dimulai.'
-        );
-      }
+    // 1. ALL READS FIRST (Firestore transaction requirement)
+    const [showtimeSnap, ...seatAndHoldSnaps] = await Promise.all([
+      tx.get(showtimeRef),
+      ...seatRefs.map((r) => tx.get(r)),
+      ...holdRefs.map((r) => tx.get(r)),
+    ]);
 
-      const seats = await tx.seat.findMany({
-        where: {
-          id: { in: input.seatIds },
-          studioId: showtime.studioId,
-        },
-      });
+    const seatSnaps = seatAndHoldSnaps.slice(0, seatRefs.length);
+    const holdSnaps = seatAndHoldSnaps.slice(seatRefs.length);
 
-      if (seats.length !== input.seatIds.length) {
-        throw new AppError(
-          422,
-          'INVALID_SEAT_SELECTION',
-          'Sebagian kursi tidak valid untuk studio ini.'
-        );
-      }
+    const showtime = docToData<ShowtimeDoc>(showtimeSnap);
+    if (!showtime) {
+      throw new AppError(404, 'SHOWTIME_NOT_FOUND', 'Jadwal tayang tidak ditemukan.');
+    }
 
-      const inactiveSeat = seats.find((s) => !s.isActive);
-      if (inactiveSeat) {
-        throw new AppError(
-          422,
-          'SEAT_INACTIVE',
-          `Kursi ${inactiveSeat.rowLabel}${inactiveSeat.seatNumber} sedang tidak tersedia.`
-        );
-      }
-
-      const seatPricePairs = seats.map((seat) => ({
-        seat,
-        price:
-          seat.seatType === SeatType.vip
-            ? showtime.basePrice + VIP_SURCHARGE_IDR
-            : showtime.basePrice,
-      }));
-
-      const subtotal = seatPricePairs.reduce((sum, item) => sum + item.price, 0);
-      const adminFee = env.adminFeeIdr;
-      const total = subtotal + adminFee;
-
-      const createdBooking = await tx.booking.create({
-        data: {
-          bookingCode: generateBookingCode(),
-          userId,
-          showtimeId: showtime.id,
-          status: BookingStatus.pending_payment,
-          subtotal,
-          adminFee,
-          total,
-          holdExpiresAt,
-        },
-      });
-
-      await tx.bookingSeat.createMany({
-        data: seatPricePairs.map(({ seat, price }) => ({
-          bookingId: createdBooking.id,
-          showtimeId: showtime.id,
-          seatId: seat.id,
-          priceSnapshot: price,
-          status: BookingSeatStatus.held,
-        })),
-      });
-
-      // Unique constraint @@unique([showtimeId, seatId]) guarantees atomic single-winner hold
-      await tx.seatHold.createMany({
-        data: seats.map((seat) => ({
-          showtimeId: showtime.id,
-          seatId: seat.id,
-          bookingId: createdBooking.id,
-          status: SeatHoldStatus.held,
-          expiresAt: holdExpiresAt,
-        })),
-      });
-
-      return {
-        bookingId: createdBooking.id,
-        bookingCode: createdBooking.bookingCode,
-        status: createdBooking.status,
-        holdExpiresAt: createdBooking.holdExpiresAt,
-        subtotal: createdBooking.subtotal,
-        adminFee: createdBooking.adminFee,
-        total: createdBooking.total,
-        currency: 'IDR',
-      };
-    });
-
-    return booking;
-  } catch (err) {
-    if (
-      err instanceof Prisma.PrismaClientKnownRequestError &&
-      err.code === 'P2002'
-    ) {
+    if (showtime.status !== ShowtimeStatus.active || showtime.startsAt <= now) {
       throw new AppError(
         409,
-        'SEAT_UNAVAILABLE',
-        'Kursi baru saja dipilih pengguna lain. Silakan pilih kursi yang masih tersedia.'
+        'SHOWTIME_INACTIVE',
+        'Jadwal tayang sudah tidak aktif atau telah dimulai.'
       );
     }
-    throw err;
-  }
+
+    const seats: SeatDoc[] = [];
+    for (const snap of seatSnaps) {
+      const seat = docToData<SeatDoc>(snap);
+      if (seat && seat.studioId === showtime.studioId) {
+        seats.push(seat);
+      }
+    }
+
+    if (seats.length !== uniqueSeatIds.length) {
+      throw new AppError(
+        422,
+        'INVALID_SEAT_SELECTION',
+        'Sebagian kursi tidak valid untuk studio ini.'
+      );
+    }
+
+    const inactiveSeat = seats.find((s) => !s.isActive);
+    if (inactiveSeat) {
+      throw new AppError(
+        422,
+        'SEAT_INACTIVE',
+        `Kursi ${inactiveSeat.rowLabel}${inactiveSeat.seatNumber} sedang tidak tersedia.`
+      );
+    }
+
+    for (const holdSnap of holdSnaps) {
+      const existingHold = docToData<SeatHoldDoc>(holdSnap);
+      if (existingHold) {
+        const stillOccupied =
+          existingHold.status === SeatHoldStatus.confirmed ||
+          (existingHold.status === SeatHoldStatus.held && existingHold.expiresAt > now);
+        if (stillOccupied) {
+          throw new AppError(
+            409,
+            'SEAT_UNAVAILABLE',
+            'Kursi baru saja dipilih pengguna lain. Silakan pilih kursi yang masih tersedia.'
+          );
+        }
+      }
+    }
+
+    const seatPricePairs = seats.map((seat) => ({
+      seat,
+      price:
+        seat.seatType === SeatType.vip
+          ? showtime.basePrice + VIP_SURCHARGE_IDR
+          : showtime.basePrice,
+    }));
+
+    const subtotal = seatPricePairs.reduce((sum, item) => sum + item.price, 0);
+    const adminFee = env.adminFeeIdr;
+    const total = subtotal + adminFee;
+
+    const bookingId = crypto.randomUUID();
+    const bookingCode = generateBookingCode();
+
+    const bookingDoc: BookingDoc = {
+      id: bookingId,
+      bookingCode,
+      userId,
+      showtimeId: showtime.id,
+      status: BookingStatus.pending_payment,
+      subtotal,
+      adminFee,
+      total,
+      holdExpiresAt,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    // 2. ALL WRITES AFTER READS
+    tx.set(db.collection(COLLECTIONS.bookings).doc(bookingId), bookingDoc);
+
+    for (const { seat, price } of seatPricePairs) {
+      const bsId = crypto.randomUUID();
+      const bsDoc: BookingSeatDoc = {
+        id: bsId,
+        bookingId,
+        showtimeId: showtime.id,
+        seatId: seat.id,
+        priceSnapshot: price,
+        status: BookingSeatStatus.held,
+        createdAt: now,
+      };
+      tx.set(db.collection(COLLECTIONS.bookingSeats).doc(bsId), bsDoc);
+
+      const holdId = seatHoldDocId(showtime.id, seat.id);
+      const holdDoc: SeatHoldDoc = {
+        id: holdId,
+        showtimeId: showtime.id,
+        seatId: seat.id,
+        bookingId,
+        status: SeatHoldStatus.held,
+        expiresAt: holdExpiresAt,
+        createdAt: now,
+      };
+      tx.set(db.collection(COLLECTIONS.seatHolds).doc(holdId), holdDoc);
+    }
+
+    return {
+      bookingId: bookingDoc.id,
+      bookingCode: bookingDoc.bookingCode,
+      status: bookingDoc.status,
+      holdExpiresAt: bookingDoc.holdExpiresAt,
+      subtotal: bookingDoc.subtotal,
+      adminFee: bookingDoc.adminFee,
+      total: bookingDoc.total,
+      currency: 'IDR',
+    };
+  });
 }
 
 export async function listUserBookings(userId: string, query: ListBookingsQuery) {
   await releaseExpiredSeatHolds();
 
-  const where: Prisma.BookingWhereInput = {
-    userId,
-    ...(query.status ? { status: query.status as BookingStatus } : {}),
-  };
+  const db = getDb();
+  const snap = await db.collection(COLLECTIONS.bookings).where('userId', '==', userId).get();
+  let bookings = snapToList<BookingDoc>(snap.docs);
 
+  if (query.status) {
+    bookings = bookings.filter((b) => b.status === query.status);
+  }
+
+  bookings.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+  const total = bookings.length;
   const skip = (query.page - 1) * query.limit;
+  const paged = bookings.slice(skip, skip + query.limit);
 
-  const [items, total] = await Promise.all([
-    prisma.booking.findMany({
-      where,
-      include: {
-        showtime: {
-          include: {
-            movie: {
-              select: {
-                id: true,
-                slug: true,
-                title: true,
-                posterUrl: true,
-                ageRating: true,
-                durationMinutes: true,
-              },
-            },
-            studio: {
-              include: {
-                cinema: {
-                  select: { id: true, name: true, city: true },
-                },
-              },
-            },
-          },
-        },
-        bookingSeats: {
-          include: {
-            seat: {
-              select: { id: true, rowLabel: true, seatNumber: true, seatType: true },
-            },
-          },
-        },
-        payments: {
-          orderBy: { createdAt: 'desc' },
-          take: 1,
-        },
+  if (paged.length === 0) {
+    return {
+      items: [],
+      meta: {
+        page: query.page,
+        limit: query.limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / query.limit)),
       },
-      orderBy: { createdAt: 'desc' },
-      skip,
-      take: query.limit,
-    }),
-    prisma.booking.count({ where }),
+    };
+  }
+
+  const bookingIds = paged.map((b) => b.id);
+  const [showtimeMap, bookingSeats, payments] = await Promise.all([
+    getDocsMapByIds<ShowtimeDoc>(
+      COLLECTIONS.showtimes,
+      paged.map((b) => b.showtimeId)
+    ),
+    queryWhereIn<BookingSeatDoc>(COLLECTIONS.bookingSeats, 'bookingId', bookingIds),
+    queryWhereIn<PaymentDoc>(COLLECTIONS.payments, 'bookingId', bookingIds),
   ]);
+
+  const [movieMap, studioMap, seatMap] = await Promise.all([
+    getDocsMapByIds<MovieDoc>(
+      COLLECTIONS.movies,
+      Array.from(showtimeMap.values()).map((s) => s.movieId)
+    ),
+    getDocsMapByIds<StudioDoc>(
+      COLLECTIONS.studios,
+      Array.from(showtimeMap.values()).map((s) => s.studioId)
+    ),
+    getDocsMapByIds<SeatDoc>(
+      COLLECTIONS.seats,
+      bookingSeats.map((bs) => bs.seatId)
+    ),
+  ]);
+
+  const cinemaMap = await getDocsMapByIds<CinemaDoc>(
+    COLLECTIONS.cinemas,
+    Array.from(studioMap.values()).map((s) => s.cinemaId)
+  );
+
+  const bsByBooking = new Map<string, BookingSeatDoc[]>();
+  for (const bs of bookingSeats) {
+    const list = bsByBooking.get(bs.bookingId) ?? [];
+    list.push(bs);
+    bsByBooking.set(bs.bookingId, list);
+  }
+
+  const paymentsByBooking = new Map<string, PaymentDoc[]>();
+  for (const p of payments) {
+    const list = paymentsByBooking.get(p.bookingId) ?? [];
+    list.push(p);
+    paymentsByBooking.set(p.bookingId, list);
+  }
+
+  const items = paged.map((b) => {
+    const st = showtimeMap.get(b.showtimeId);
+    const movie = st ? movieMap.get(st.movieId) : undefined;
+    const studio = st ? studioMap.get(st.studioId) : undefined;
+    const cinema = studio ? cinemaMap.get(studio.cinemaId) : undefined;
+    const bPayments = (paymentsByBooking.get(b.id) ?? []).sort(
+      (x, y) => y.createdAt.getTime() - x.createdAt.getTime()
+    );
+
+    return {
+      ...b,
+      showtime: st
+        ? {
+            ...st,
+            movie: movie
+              ? {
+                  id: movie.id,
+                  slug: movie.slug,
+                  title: movie.title,
+                  posterUrl: movie.posterUrl,
+                  ageRating: movie.ageRating,
+                  durationMinutes: movie.durationMinutes,
+                }
+              : null,
+            studio: studio
+              ? {
+                  ...studio,
+                  cinema: cinema
+                    ? { id: cinema.id, name: cinema.name, city: cinema.city }
+                    : null,
+                }
+              : null,
+          }
+        : null,
+      bookingSeats: (bsByBooking.get(b.id) ?? []).map((bs) => {
+        const seat = seatMap.get(bs.seatId);
+        return {
+          ...bs,
+          seat: seat
+            ? {
+                id: seat.id,
+                rowLabel: seat.rowLabel,
+                seatNumber: seat.seatNumber,
+                seatType: seat.seatType,
+              }
+            : null,
+        };
+      }),
+      payments: bPayments.slice(0, 1),
+    };
+  });
 
   return {
     items,
@@ -223,46 +334,9 @@ export async function getBookingDetail(
 ) {
   await releaseExpiredSeatHolds();
 
-  const booking = await prisma.booking.findUnique({
-    where: { id: bookingId },
-    include: {
-      showtime: {
-        include: {
-          movie: {
-            select: {
-              id: true,
-              slug: true,
-              title: true,
-              genre: true,
-              durationMinutes: true,
-              ageRating: true,
-              posterUrl: true,
-            },
-          },
-          studio: {
-            include: {
-              cinema: {
-                select: { id: true, name: true, city: true, address: true },
-              },
-            },
-          },
-        },
-      },
-      bookingSeats: {
-        include: {
-          seat: {
-            select: { id: true, rowLabel: true, seatNumber: true, seatType: true },
-          },
-          ticket: {
-            select: { id: true, ticketCode: true, status: true, usedAt: true },
-          },
-        },
-      },
-      payments: {
-        orderBy: { createdAt: 'desc' },
-      },
-    },
-  });
+  const db = getDb();
+  const snap = await db.collection(COLLECTIONS.bookings).doc(bookingId).get();
+  const booking = docToData<BookingDoc>(snap);
 
   if (!booking) {
     throw new AppError(404, 'BOOKING_NOT_FOUND', 'Pesanan tidak ditemukan.');
@@ -272,12 +346,118 @@ export async function getBookingDetail(
     throw new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki akses ke pesanan ini.');
   }
 
-  return booking;
+  const [showtimeSnap, bsSnap, paymentsSnap, ticketsSnap] = await Promise.all([
+    db.collection(COLLECTIONS.showtimes).doc(booking.showtimeId).get(),
+    db.collection(COLLECTIONS.bookingSeats).where('bookingId', '==', booking.id).get(),
+    db.collection(COLLECTIONS.payments).where('bookingId', '==', booking.id).get(),
+    db.collection(COLLECTIONS.tickets).where('bookingId', '==', booking.id).get(),
+  ]);
+
+  const showtime = docToData<ShowtimeDoc>(showtimeSnap);
+  const bookingSeats = snapToList<BookingSeatDoc>(bsSnap.docs);
+  const payments = snapToList<PaymentDoc>(paymentsSnap.docs).sort(
+    (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
+  );
+  const tickets = snapToList<TicketDoc>(ticketsSnap.docs);
+  const ticketByBsId = new Map<string, TicketDoc>();
+  for (const t of tickets) {
+    ticketByBsId.set(t.bookingSeatId, t);
+  }
+
+  const [movieSnap, studioSnap, seatMap] = await Promise.all([
+    showtime ? db.collection(COLLECTIONS.movies).doc(showtime.movieId).get() : null,
+    showtime ? db.collection(COLLECTIONS.studios).doc(showtime.studioId).get() : null,
+    getDocsMapByIds<SeatDoc>(
+      COLLECTIONS.seats,
+      bookingSeats.map((bs) => bs.seatId)
+    ),
+  ]);
+
+  const movie = movieSnap ? docToData<MovieDoc>(movieSnap) : null;
+  const studio = studioSnap ? docToData<StudioDoc>(studioSnap) : null;
+  const cinemaSnap = studio
+    ? await db.collection(COLLECTIONS.cinemas).doc(studio.cinemaId).get()
+    : null;
+  const cinema = cinemaSnap ? docToData<CinemaDoc>(cinemaSnap) : null;
+
+  return {
+    ...booking,
+    showtime: showtime
+      ? {
+          ...showtime,
+          movie: movie
+            ? {
+                id: movie.id,
+                slug: movie.slug,
+                title: movie.title,
+                genre: movie.genre,
+                durationMinutes: movie.durationMinutes,
+                ageRating: movie.ageRating,
+                posterUrl: movie.posterUrl,
+              }
+            : null,
+          studio: studio
+            ? {
+                ...studio,
+                cinema: cinema
+                  ? {
+                      id: cinema.id,
+                      name: cinema.name,
+                      city: cinema.city,
+                      address: cinema.address,
+                    }
+                  : null,
+              }
+            : null,
+        }
+      : null,
+    bookingSeats: bookingSeats.map((bs) => {
+      const seat = seatMap.get(bs.seatId);
+      const ticket = ticketByBsId.get(bs.id);
+      return {
+        ...bs,
+        seat: seat
+          ? {
+              id: seat.id,
+              rowLabel: seat.rowLabel,
+              seatNumber: seat.seatNumber,
+              seatType: seat.seatType,
+            }
+          : null,
+        ticket: ticket
+          ? {
+              id: ticket.id,
+              ticketCode: ticket.ticketCode,
+              status: ticket.status,
+              usedAt: ticket.usedAt,
+            }
+          : null,
+      };
+    }),
+    payments,
+  };
 }
 
 export async function cancelBooking(bookingId: string, userId: string) {
-  return prisma.$transaction(async (tx) => {
-    const booking = await tx.booking.findUnique({ where: { id: bookingId } });
+  const db = getDb();
+  const now = new Date();
+
+  return db.runTransaction(async (tx) => {
+    const bookingRef = db.collection(COLLECTIONS.bookings).doc(bookingId);
+    const holdsQuery = db
+      .collection(COLLECTIONS.seatHolds)
+      .where('bookingId', '==', bookingId);
+    const bsQuery = db
+      .collection(COLLECTIONS.bookingSeats)
+      .where('bookingId', '==', bookingId);
+
+    const [bookingSnap, holdsSnap, bsSnap] = await Promise.all([
+      tx.get(bookingRef),
+      tx.get(holdsQuery),
+      tx.get(bsQuery),
+    ]);
+
+    const booking = docToData<BookingDoc>(bookingSnap);
     if (!booking) {
       throw new AppError(404, 'BOOKING_NOT_FOUND', 'Pesanan tidak ditemukan.');
     }
@@ -292,17 +472,21 @@ export async function cancelBooking(bookingId: string, userId: string) {
       );
     }
 
-    await tx.seatHold.deleteMany({ where: { bookingId: booking.id } });
-    await tx.bookingSeat.updateMany({
-      where: { bookingId: booking.id },
-      data: { status: BookingSeatStatus.released },
+    for (const holdDoc of holdsSnap.docs) {
+      tx.delete(holdDoc.ref);
+    }
+    for (const bsDoc of bsSnap.docs) {
+      tx.update(bsDoc.ref, { status: BookingSeatStatus.released });
+    }
+    tx.update(bookingRef, {
+      status: BookingStatus.cancelled,
+      updatedAt: now,
     });
 
-    const updated = await tx.booking.update({
-      where: { id: booking.id },
-      data: { status: BookingStatus.cancelled },
-    });
-
-    return updated;
+    return {
+      ...booking,
+      status: BookingStatus.cancelled,
+      updatedAt: now,
+    };
   });
 }

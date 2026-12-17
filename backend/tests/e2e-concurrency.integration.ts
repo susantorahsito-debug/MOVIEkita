@@ -6,8 +6,8 @@ import { signWebhookPayload } from '../src/modules/payments/payments.service';
 
 /**
  * Full E2E + 20-Request Seat Concurrency Integration Suite (PRD Section 20.1 & 20.2).
- * Requires a migrated and seeded PostgreSQL instance (`npx prisma db push && npm run db:seed`).
- * If PostgreSQL is offline and REQUIRE_DB !== 'true', the suite skips cleanly.
+ * Requires a configured and seeded Firebase Firestore instance (`npm run db:seed`).
+ * If Firestore is offline and REQUIRE_DB !== 'true', the suite skips cleanly.
  */
 describe('MOVIEkita E2E & Concurrency Integration Tests', () => {
   let server: http.Server;

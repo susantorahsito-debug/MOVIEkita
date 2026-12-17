@@ -1,61 +1,75 @@
-import { BookingSeatStatus, BookingStatus, Prisma, SeatHoldStatus } from '@prisma/client';
-import { prisma } from '../../lib/prisma';
-
-type DbClient = Prisma.TransactionClient | typeof prisma;
+import { COLLECTIONS, getDb } from '../../lib/firebase';
+import { chunkArray, queryWhereIn, snapToList } from '../../lib/firestore-helpers';
+import {
+  BookingDoc,
+  BookingSeatDoc,
+  BookingSeatStatus,
+  BookingStatus,
+  SeatHoldDoc,
+  SeatHoldStatus,
+} from '../../lib/types';
 
 /**
  * Releases expired seat holds (optionally scoped to a showtime),
  * transitioning their bookings to `expired` and booking_seats to `released`.
  */
-export async function releaseExpiredSeatHolds(
-  showtimeId?: string,
-  tx?: Prisma.TransactionClient
-): Promise<number> {
+export async function releaseExpiredSeatHolds(showtimeId?: string): Promise<number> {
+  const db = getDb();
   const now = new Date();
 
-  const run = async (db: DbClient): Promise<number> => {
-    const expiredHolds = await db.seatHold.findMany({
-      where: {
-        status: SeatHoldStatus.held,
-        expiresAt: { lte: now },
-        ...(showtimeId ? { showtimeId } : {}),
-      },
-      select: { id: true, bookingId: true },
-    });
+  const holdsSnap = showtimeId
+    ? await db.collection(COLLECTIONS.seatHolds).where('showtimeId', '==', showtimeId).get()
+    : await db.collection(COLLECTIONS.seatHolds).where('status', '==', SeatHoldStatus.held).get();
 
-    if (expiredHolds.length === 0) {
-      return 0;
-    }
+  const expiredHolds = snapToList<SeatHoldDoc>(holdsSnap.docs).filter(
+    (h) => h.status === SeatHoldStatus.held && h.expiresAt <= now
+  );
 
-    const holdIds = expiredHolds.map((h) => h.id);
-    const bookingIds = Array.from(new Set(expiredHolds.map((h) => h.bookingId)));
-
-    await db.seatHold.deleteMany({
-      where: { id: { in: holdIds } },
-    });
-
-    await db.booking.updateMany({
-      where: {
-        id: { in: bookingIds },
-        status: BookingStatus.pending_payment,
-      },
-      data: { status: BookingStatus.expired },
-    });
-
-    await db.bookingSeat.updateMany({
-      where: {
-        bookingId: { in: bookingIds },
-        status: BookingSeatStatus.held,
-      },
-      data: { status: BookingSeatStatus.released },
-    });
-
-    return expiredHolds.length;
-  };
-
-  if (tx) {
-    return run(tx);
+  if (expiredHolds.length === 0) {
+    return 0;
   }
 
-  return prisma.$transaction(async (innerTx) => run(innerTx));
+  const bookingIds = Array.from(new Set(expiredHolds.map((h) => h.bookingId)));
+
+  const [bookings, bookingSeats] = await Promise.all([
+    queryWhereIn<BookingDoc>(COLLECTIONS.bookings, 'id', bookingIds),
+    queryWhereIn<BookingSeatDoc>(COLLECTIONS.bookingSeats, 'bookingId', bookingIds),
+  ]);
+
+  const ops: Array<(batch: FirebaseFirestore.WriteBatch) => void> = [];
+
+  for (const hold of expiredHolds) {
+    ops.push((batch) => batch.delete(db.collection(COLLECTIONS.seatHolds).doc(hold.id)));
+  }
+
+  for (const b of bookings) {
+    if (b.status === BookingStatus.pending_payment) {
+      ops.push((batch) =>
+        batch.update(db.collection(COLLECTIONS.bookings).doc(b.id), {
+          status: BookingStatus.expired,
+          updatedAt: now,
+        })
+      );
+    }
+  }
+
+  for (const bs of bookingSeats) {
+    if (bs.status === BookingSeatStatus.held) {
+      ops.push((batch) =>
+        batch.update(db.collection(COLLECTIONS.bookingSeats).doc(bs.id), {
+          status: BookingSeatStatus.released,
+        })
+      );
+    }
+  }
+
+  for (const chunk of chunkArray(ops, 450)) {
+    const batch = db.batch();
+    for (const op of chunk) {
+      op(batch);
+    }
+    await batch.commit();
+  }
+
+  return expiredHolds.length;
 }

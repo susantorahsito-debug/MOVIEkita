@@ -1,15 +1,21 @@
 import crypto from 'crypto';
+import { COLLECTIONS, getDb } from '../../lib/firebase';
+import { docToData, snapToList } from '../../lib/firestore-helpers';
 import {
+  BookingDoc,
+  BookingSeatDoc,
   BookingSeatStatus,
   BookingStatus,
+  PaymentDoc,
   PaymentStatus,
   SeatHoldStatus,
-} from '@prisma/client';
-import { prisma } from '../../lib/prisma';
+  TicketDoc,
+  TicketStatus,
+} from '../../lib/types';
 import { AppError } from '../../lib/errors';
 import { env } from '../../config/env';
 import { releaseExpiredSeatHolds } from '../bookings/seatHold.util';
-import { issueTicketsForBooking } from '../tickets/tickets.service';
+import { deriveTicketQrToken, hashQrToken } from '../tickets/ticketToken.util';
 import { CreatePaymentInput, WebhookPayloadInput } from './payments.schema';
 
 export function signWebhookPayload(rawPayload: string): string {
@@ -57,6 +63,10 @@ function buildPaymentInstructions(
   };
 }
 
+function generateTicketCode(): string {
+  return `TKT-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+}
+
 export async function createPayment(
   userId: string,
   input: CreatePaymentInput,
@@ -64,18 +74,28 @@ export async function createPayment(
 ) {
   await releaseExpiredSeatHolds();
 
+  const db = getDb();
   const idempotencyKey =
     idempotencyKeyHeader && idempotencyKeyHeader.trim().length > 0
       ? idempotencyKeyHeader.trim()
       : `${input.bookingId}:${input.method}`;
 
-  const existingByIdempotency = await prisma.payment.findUnique({
-    where: { idempotencyKey },
-    include: { booking: true },
-  });
+  const existingSnap = await db
+    .collection(COLLECTIONS.payments)
+    .where('idempotencyKey', '==', idempotencyKey)
+    .limit(1)
+    .get();
+
+  const existingByIdempotency = snapToList<PaymentDoc>(existingSnap.docs)[0];
 
   if (existingByIdempotency) {
-    if (existingByIdempotency.booking.userId !== userId) {
+    const bookingSnap = await db
+      .collection(COLLECTIONS.bookings)
+      .doc(existingByIdempotency.bookingId)
+      .get();
+    const booking = docToData<BookingDoc>(bookingSnap);
+
+    if (!booking || booking.userId !== userId) {
       throw new AppError(403, 'FORBIDDEN', 'Akses pembayaran ditolak.');
     }
     return {
@@ -90,13 +110,12 @@ export async function createPayment(
         existingByIdempotency.providerReference,
         existingByIdempotency.amount
       ),
-      expiresAt: existingByIdempotency.booking.holdExpiresAt,
+      expiresAt: booking.holdExpiresAt,
     };
   }
 
-  const booking = await prisma.booking.findUnique({
-    where: { id: input.bookingId },
-  });
+  const bookingSnap = await db.collection(COLLECTIONS.bookings).doc(input.bookingId).get();
+  const booking = docToData<BookingDoc>(bookingSnap);
 
   if (!booking) {
     throw new AppError(404, 'BOOKING_NOT_FOUND', 'Pesanan tidak ditemukan.');
@@ -124,44 +143,58 @@ export async function createPayment(
   }
 
   const providerReference = `PAY-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
+  const paymentId = crypto.randomUUID();
+  const now = new Date();
 
-  const payment = await prisma.payment.create({
-    data: {
-      bookingId: booking.id,
-      provider: 'moviekita_sandbox',
-      method: input.method,
-      providerReference,
-      idempotencyKey,
-      amount: booking.total,
-      status: PaymentStatus.pending,
-    },
-  });
+  const paymentDoc: PaymentDoc = {
+    id: paymentId,
+    bookingId: booking.id,
+    provider: 'moviekita_sandbox',
+    method: input.method,
+    providerReference,
+    idempotencyKey,
+    amount: booking.total,
+    status: PaymentStatus.pending,
+    paidAt: null,
+    rawEventReference: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await db.collection(COLLECTIONS.payments).doc(paymentId).set(paymentDoc);
 
   return {
-    paymentId: payment.id,
+    paymentId: paymentDoc.id,
     bookingId: booking.id,
-    status: payment.status,
-    method: payment.method,
-    amount: payment.amount,
-    providerReference: payment.providerReference,
+    status: paymentDoc.status,
+    method: paymentDoc.method,
+    amount: paymentDoc.amount,
+    providerReference: paymentDoc.providerReference,
     paymentInstructions: buildPaymentInstructions(
-      payment.method,
-      payment.providerReference,
-      payment.amount
+      paymentDoc.method,
+      paymentDoc.providerReference,
+      paymentDoc.amount
     ),
     expiresAt: booking.holdExpiresAt,
   };
 }
 
 export async function processPaymentWebhook(payload: WebhookPayloadInput) {
-  const payment = await prisma.payment.findUnique({
-    where: { providerReference: payload.providerReference },
-    include: { booking: { include: { bookingSeats: true } } },
-  });
+  const db = getDb();
 
+  const paymentSnap = await db
+    .collection(COLLECTIONS.payments)
+    .where('providerReference', '==', payload.providerReference)
+    .limit(1)
+    .get();
+
+  const payment = snapToList<PaymentDoc>(paymentSnap.docs)[0];
   if (!payment) {
     throw new AppError(404, 'PAYMENT_NOT_FOUND', 'Referensi pembayaran tidak ditemukan.');
   }
+
+  const bookingSnap = await db.collection(COLLECTIONS.bookings).doc(payment.bookingId).get();
+  const initialBooking = docToData<BookingDoc>(bookingSnap);
 
   // Idempotent: ignore duplicate callbacks once payment reaches a terminal status
   if (payment.status !== PaymentStatus.pending) {
@@ -169,7 +202,7 @@ export async function processPaymentWebhook(payload: WebhookPayloadInput) {
       processed: false,
       idempotent: true,
       status: payment.status,
-      bookingStatus: payment.booking.status,
+      bookingStatus: initialBooking?.status ?? BookingStatus.paid,
     };
   }
 
@@ -182,71 +215,135 @@ export async function processPaymentWebhook(payload: WebhookPayloadInput) {
   }
 
   if (payload.status === 'paid') {
-    return prisma.$transaction(async (tx) => {
-      const freshBooking = await tx.booking.findUnique({
-        where: { id: payment.bookingId },
-        include: { bookingSeats: true, seatHolds: true },
-      });
+    const result = await db.runTransaction(async (tx) => {
+      const paymentRef = db.collection(COLLECTIONS.payments).doc(payment.id);
+      const bookingRef = db.collection(COLLECTIONS.bookings).doc(payment.bookingId);
+      const bsQuery = db
+        .collection(COLLECTIONS.bookingSeats)
+        .where('bookingId', '==', payment.bookingId);
+      const holdsQuery = db
+        .collection(COLLECTIONS.seatHolds)
+        .where('bookingId', '==', payment.bookingId);
+      const existingTicketsQuery = db
+        .collection(COLLECTIONS.tickets)
+        .where('bookingId', '==', payment.bookingId);
 
-      if (!freshBooking) {
+      // 1. ALL READS FIRST
+      const [freshPaymentSnap, freshBookingSnap, bsSnap, holdsSnap, ticketsSnap] =
+        await Promise.all([
+          tx.get(paymentRef),
+          tx.get(bookingRef),
+          tx.get(bsQuery),
+          tx.get(holdsQuery),
+          tx.get(existingTicketsQuery),
+        ]);
+
+      const freshPayment = docToData<PaymentDoc>(freshPaymentSnap);
+      const freshBooking = docToData<BookingDoc>(freshBookingSnap);
+
+      if (!freshPayment || !freshBooking) {
         throw new AppError(404, 'BOOKING_NOT_FOUND', 'Pesanan tidak ditemukan.');
       }
+
+      if (freshPayment.status !== PaymentStatus.pending) {
+        return {
+          reconciliationRequired: false,
+          response: {
+            processed: false,
+            idempotent: true,
+            status: freshPayment.status,
+            bookingStatus: freshBooking.status,
+          },
+        };
+      }
+
+      const now = new Date();
+      const bookingSeats = snapToList<BookingSeatDoc>(bsSnap.docs);
 
       // Ensure seats were not released and reassigned to someone else after hold expiry
       if (
         freshBooking.status !== BookingStatus.pending_payment ||
-        freshBooking.seatHolds.length !== freshBooking.bookingSeats.length
+        holdsSnap.size !== bookingSeats.length
       ) {
-        await tx.payment.update({
-          where: { id: payment.id },
-          data: {
-            status: PaymentStatus.paid,
-            paidAt: new Date(),
-            rawEventReference: `${payload.eventId}:MANUAL_RECONCILIATION_REQUIRED`,
-          },
-        });
-        throw new AppError(
-          409,
-          'HOLD_EXPIRED_RECONCILIATION',
-          'Pembayaran diterima setelah batas waktu hold kursi berakhir. Diperlukan rekonsiliasi manual.'
-        );
-      }
-
-      const now = new Date();
-      await tx.payment.update({
-        where: { id: payment.id },
-        data: {
+        tx.update(paymentRef, {
           status: PaymentStatus.paid,
           paidAt: now,
-          rawEventReference: payload.eventId,
-        },
+          rawEventReference: `${payload.eventId}:MANUAL_RECONCILIATION_REQUIRED`,
+          updatedAt: now,
+        });
+        return { reconciliationRequired: true as const };
+      }
+
+      const existingTicketByBs = new Set(
+        snapToList<TicketDoc>(ticketsSnap.docs).map((t) => t.bookingSeatId)
+      );
+
+      // 2. ALL WRITES AFTER READS
+      tx.update(paymentRef, {
+        status: PaymentStatus.paid,
+        paidAt: now,
+        rawEventReference: payload.eventId,
+        updatedAt: now,
       });
 
-      await tx.booking.update({
-        where: { id: freshBooking.id },
-        data: { status: BookingStatus.paid },
+      tx.update(bookingRef, {
+        status: BookingStatus.paid,
+        updatedAt: now,
       });
 
-      await tx.seatHold.updateMany({
-        where: { bookingId: freshBooking.id },
-        data: { status: SeatHoldStatus.confirmed },
-      });
+      for (const holdDoc of holdsSnap.docs) {
+        tx.update(holdDoc.ref, { status: SeatHoldStatus.confirmed });
+      }
 
-      await tx.bookingSeat.updateMany({
-        where: { bookingId: freshBooking.id },
-        data: { status: BookingSeatStatus.confirmed },
-      });
+      for (const bsDoc of bsSnap.docs) {
+        tx.update(bsDoc.ref, { status: BookingSeatStatus.confirmed });
+      }
 
-      const tickets = await issueTicketsForBooking(freshBooking.id, tx);
+      let ticketsIssued = existingTicketByBs.size;
+      for (const bs of bookingSeats) {
+        if (existingTicketByBs.has(bs.id)) continue;
+
+        const ticketId = crypto.randomUUID();
+        const ticketCode = generateTicketCode();
+        const rawToken = deriveTicketQrToken(ticketId, ticketCode);
+        const qrTokenHash = hashQrToken(rawToken);
+
+        const ticketDoc: TicketDoc = {
+          id: ticketId,
+          bookingSeatId: bs.id,
+          bookingId: freshBooking.id,
+          userId: freshBooking.userId,
+          ticketCode,
+          qrTokenHash,
+          status: TicketStatus.valid,
+          usedAt: null,
+          createdAt: now,
+        };
+        tx.set(db.collection(COLLECTIONS.tickets).doc(ticketId), ticketDoc);
+        ticketsIssued += 1;
+      }
 
       return {
-        processed: true,
-        idempotent: false,
-        status: PaymentStatus.paid,
-        bookingStatus: BookingStatus.paid,
-        ticketsIssued: tickets.length,
+        reconciliationRequired: false as const,
+        response: {
+          processed: true,
+          idempotent: false,
+          status: PaymentStatus.paid,
+          bookingStatus: BookingStatus.paid,
+          ticketsIssued,
+        },
       };
     });
+
+    if (result.reconciliationRequired) {
+      throw new AppError(
+        409,
+        'HOLD_EXPIRED_RECONCILIATION',
+        'Pembayaran diterima setelah batas waktu hold kursi berakhir. Diperlukan rekonsiliasi manual.'
+      );
+    }
+
+    return result.response;
   }
 
   const targetPaymentStatus =
@@ -254,34 +351,48 @@ export async function processPaymentWebhook(payload: WebhookPayloadInput) {
   const targetBookingStatus =
     payload.status === 'failed' ? BookingStatus.payment_failed : BookingStatus.expired;
 
-  await prisma.$transaction(async (tx) => {
-    await tx.payment.update({
-      where: { id: payment.id },
-      data: {
-        status: targetPaymentStatus,
-        rawEventReference: payload.eventId,
-      },
+  await db.runTransaction(async (tx) => {
+    const paymentRef = db.collection(COLLECTIONS.payments).doc(payment.id);
+    const bookingRef = db.collection(COLLECTIONS.bookings).doc(payment.bookingId);
+    const holdsQuery = db
+      .collection(COLLECTIONS.seatHolds)
+      .where('bookingId', '==', payment.bookingId);
+    const bsQuery = db
+      .collection(COLLECTIONS.bookingSeats)
+      .where('bookingId', '==', payment.bookingId);
+
+    const [bookingDocSnap, holdsSnap, bsSnap] = await Promise.all([
+      tx.get(bookingRef),
+      tx.get(holdsQuery),
+      tx.get(bsQuery),
+    ]);
+
+    const now = new Date();
+    const b = docToData<BookingDoc>(bookingDocSnap);
+
+    tx.update(paymentRef, {
+      status: targetPaymentStatus,
+      rawEventReference: payload.eventId,
+      updatedAt: now,
     });
 
-    await tx.booking.updateMany({
-      where: {
-        id: payment.bookingId,
-        status: BookingStatus.pending_payment,
-      },
-      data: { status: targetBookingStatus },
-    });
+    if (b && b.status === BookingStatus.pending_payment) {
+      tx.update(bookingRef, {
+        status: targetBookingStatus,
+        updatedAt: now,
+      });
+    }
 
-    await tx.seatHold.deleteMany({
-      where: { bookingId: payment.bookingId },
-    });
+    for (const holdDoc of holdsSnap.docs) {
+      tx.delete(holdDoc.ref);
+    }
 
-    await tx.bookingSeat.updateMany({
-      where: {
-        bookingId: payment.bookingId,
-        status: BookingSeatStatus.held,
-      },
-      data: { status: BookingSeatStatus.released },
-    });
+    for (const bsDoc of bsSnap.docs) {
+      const bsData = bsDoc.data();
+      if (bsData.status === BookingSeatStatus.held) {
+        tx.update(bsDoc.ref, { status: BookingSeatStatus.released });
+      }
+    }
   });
 
   return {
@@ -297,20 +408,22 @@ export async function simulateSandboxPayment(
   paymentId: string,
   outcome: 'paid' | 'failed'
 ) {
-  if (env.nodeEnv === 'production') {
+  if (env.nodeEnv === 'production' && process.env.ALLOW_PAYMENT_SANDBOX !== 'true') {
     throw new AppError(403, 'FORBIDDEN', 'Simulator tidak tersedia di mode produksi.');
   }
 
-  const payment = await prisma.payment.findUnique({
-    where: { id: paymentId },
-    include: { booking: true },
-  });
+  const db = getDb();
+  const paymentSnap = await db.collection(COLLECTIONS.payments).doc(paymentId).get();
+  const payment = docToData<PaymentDoc>(paymentSnap);
 
   if (!payment) {
     throw new AppError(404, 'PAYMENT_NOT_FOUND', 'Pembayaran tidak ditemukan.');
   }
 
-  if (payment.booking.userId !== userId) {
+  const bookingSnap = await db.collection(COLLECTIONS.bookings).doc(payment.bookingId).get();
+  const booking = docToData<BookingDoc>(bookingSnap);
+
+  if (!booking || booking.userId !== userId) {
     throw new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki akses ke pembayaran ini.');
   }
 

@@ -1,5 +1,4 @@
 import { NextFunction, Request, Response } from 'express';
-import { Prisma } from '@prisma/client';
 import { ZodError } from 'zod';
 import { AppError } from '../lib/errors';
 
@@ -33,28 +32,20 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
     return;
   }
 
-  if (err instanceof Prisma.PrismaClientKnownRequestError) {
-    if (err.code === 'P2023') {
-      res.status(400).json({
+  if (err && typeof err === 'object' && 'code' in err) {
+    const code = (err as { code?: unknown }).code;
+    // gRPC UNAVAILABLE (14) or PERMISSION_DENIED (7) / UNAUTHENTICATED (16)
+    if (code === 14 || code === 'unavailable') {
+      res.status(503).json({
         error: {
-          code: 'INVALID_ID',
-          message: 'Format ID tidak valid.',
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Layanan database Firestore sedang tidak tersedia.',
           requestId,
         },
       });
       return;
     }
-    if (err.code === 'P2025') {
-      res.status(404).json({
-        error: {
-          code: 'NOT_FOUND',
-          message: 'Data tidak ditemukan.',
-          requestId,
-        },
-      });
-      return;
-    }
-    if (err.code === 'P2002') {
+    if (code === 6 || code === 'already-exists') {
       res.status(409).json({
         error: {
           code: 'CONFLICT',
@@ -64,17 +55,6 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
       });
       return;
     }
-  }
-
-  if (err instanceof Prisma.PrismaClientInitializationError) {
-    res.status(503).json({
-      error: {
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Layanan database sedang tidak tersedia.',
-        requestId,
-      },
-    });
-    return;
   }
 
   console.error(`[${requestId}] Unhandled error:`, err);

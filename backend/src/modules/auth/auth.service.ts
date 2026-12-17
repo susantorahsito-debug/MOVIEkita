@@ -1,6 +1,8 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { prisma } from '../../lib/prisma';
+import { COLLECTIONS, getDb } from '../../lib/firebase';
+import { docToData, snapToList } from '../../lib/firestore-helpers';
+import { PasswordResetTokenDoc, UserDoc, UserRole } from '../../lib/types';
 import { AppError } from '../../lib/errors';
 import { signSessionToken } from '../../middlewares/auth';
 import { env } from '../../config/env';
@@ -15,15 +17,17 @@ function hashToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
 }
 
-const publicUserSelect = {
-  id: true,
-  name: true,
-  email: true,
-  phone: true,
-  role: true,
-  createdAt: true,
-  updatedAt: true,
-};
+function toPublicUser(user: UserDoc) {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    phone: user.phone,
+    role: user.role,
+    createdAt: user.createdAt,
+    updatedAt: user.updatedAt,
+  };
+}
 
 export async function registerUser(input: {
   name: string;
@@ -31,31 +35,52 @@ export async function registerUser(input: {
   password: string;
   phone?: string;
 }) {
+  const db = getDb();
   const email = normalizeEmail(input.email);
-  const existing = await prisma.user.findUnique({ where: { email }, select: { id: true } });
 
-  if (existing) {
+  const existingSnap = await db
+    .collection(COLLECTIONS.users)
+    .where('email', '==', email)
+    .limit(1)
+    .get();
+
+  if (!existingSnap.empty) {
     throw new AppError(409, 'EMAIL_EXISTS', 'Email sudah terdaftar. Silakan login atau reset password.');
   }
 
   const passwordHash = await bcrypt.hash(input.password, BCRYPT_ROUNDS);
-  const user = await prisma.user.create({
-    data: {
-      name: input.name.trim(),
-      email,
-      passwordHash,
-      phone: input.phone && input.phone.trim().length > 0 ? input.phone.trim() : null,
-    },
-    select: publicUserSelect,
-  });
+  const id = crypto.randomUUID();
+  const now = new Date();
 
-  const token = signSessionToken({ userId: user.id, role: user.role });
-  return { user, token };
+  const userDoc: UserDoc = {
+    id,
+    name: input.name.trim(),
+    email,
+    passwordHash,
+    phone: input.phone && input.phone.trim().length > 0 ? input.phone.trim() : null,
+    role: UserRole.customer,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await db.collection(COLLECTIONS.users).doc(id).set(userDoc);
+
+  const token = signSessionToken({ userId: userDoc.id, role: userDoc.role });
+  return { user: toPublicUser(userDoc), token };
 }
 
 export async function loginUser(input: { email: string; password: string }) {
+  const db = getDb();
   const email = normalizeEmail(input.email);
-  const user = await prisma.user.findUnique({ where: { email } });
+
+  const snap = await db
+    .collection(COLLECTIONS.users)
+    .where('email', '==', email)
+    .limit(1)
+    .get();
+
+  const users = snapToList<UserDoc>(snap.docs);
+  const user = users[0];
 
   if (!user) {
     throw new AppError(401, 'INVALID_CREDENTIALS', 'Email atau password tidak sesuai.');
@@ -69,51 +94,61 @@ export async function loginUser(input: { email: string; password: string }) {
   const token = signSessionToken({ userId: user.id, role: user.role });
   return {
     token,
-    user: {
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      phone: user.phone,
-      role: user.role,
-      createdAt: user.createdAt,
-      updatedAt: user.updatedAt,
-    },
+    user: toPublicUser(user),
   };
 }
 
 export async function getCurrentUser(userId: string) {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: publicUserSelect,
-  });
+  const db = getDb();
+  const snap = await db.collection(COLLECTIONS.users).doc(userId).get();
+  const user = docToData<UserDoc>(snap);
 
   if (!user) {
     throw new AppError(401, 'UNAUTHORIZED', 'Akun tidak ditemukan.');
   }
 
-  return user;
+  return toPublicUser(user);
 }
 
 export async function updateCurrentUser(
   userId: string,
   input: { name: string; phone?: string | null }
 ) {
-  const user = await prisma.user.update({
-    where: { id: userId },
-    data: {
-      name: input.name.trim(),
-      phone: input.phone && input.phone.trim().length > 0 ? input.phone.trim() : null,
-    },
-    select: publicUserSelect,
-  });
+  const db = getDb();
+  const ref = db.collection(COLLECTIONS.users).doc(userId);
+  const snap = await ref.get();
+  const existing = docToData<UserDoc>(snap);
 
-  return user;
+  if (!existing) {
+    throw new AppError(404, 'NOT_FOUND', 'Akun tidak ditemukan.');
+  }
+
+  const now = new Date();
+  const updates = {
+    name: input.name.trim(),
+    phone: input.phone && input.phone.trim().length > 0 ? input.phone.trim() : null,
+    updatedAt: now,
+  };
+
+  await ref.update(updates);
+
+  return toPublicUser({
+    ...existing,
+    ...updates,
+  });
 }
 
 export async function requestPasswordReset(emailInput: string) {
+  const db = getDb();
   const email = normalizeEmail(emailInput);
-  const user = await prisma.user.findUnique({ where: { email }, select: { id: true, email: true } });
 
+  const snap = await db
+    .collection(COLLECTIONS.users)
+    .where('email', '==', email)
+    .limit(1)
+    .get();
+
+  const user = snapToList<UserDoc>(snap.docs)[0];
   if (!user) {
     // Generic response to avoid email enumeration
     return;
@@ -121,15 +156,19 @@ export async function requestPasswordReset(emailInput: string) {
 
   const rawToken = crypto.randomBytes(32).toString('hex');
   const tokenHash = hashToken(rawToken);
-  const expiresAt = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 30 * 60 * 1000); // 30 minutes
 
-  await prisma.passwordResetToken.create({
-    data: {
-      userId: user.id,
-      tokenHash,
-      expiresAt,
-    },
-  });
+  const resetDoc: PasswordResetTokenDoc = {
+    id: tokenHash,
+    userId: user.id,
+    tokenHash,
+    expiresAt,
+    usedAt: null,
+    createdAt: now,
+  };
+
+  await db.collection(COLLECTIONS.passwordResetTokens).doc(tokenHash).set(resetDoc);
 
   if (env.nodeEnv !== 'production') {
     console.info(
@@ -139,10 +178,11 @@ export async function requestPasswordReset(emailInput: string) {
 }
 
 export async function resetUserPassword(rawToken: string, newPassword: string) {
+  const db = getDb();
   const tokenHash = hashToken(rawToken);
-  const resetRecord = await prisma.passwordResetToken.findUnique({
-    where: { tokenHash },
-  });
+  const resetRef = db.collection(COLLECTIONS.passwordResetTokens).doc(tokenHash);
+  const resetSnap = await resetRef.get();
+  const resetRecord = docToData<PasswordResetTokenDoc>(resetSnap);
 
   if (!resetRecord || resetRecord.usedAt || resetRecord.expiresAt < new Date()) {
     throw new AppError(
@@ -153,15 +193,20 @@ export async function resetUserPassword(rawToken: string, newPassword: string) {
   }
 
   const passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+  const now = new Date();
 
-  await prisma.$transaction([
-    prisma.user.update({
-      where: { id: resetRecord.userId },
-      data: { passwordHash },
-    }),
-    prisma.passwordResetToken.update({
-      where: { id: resetRecord.id },
-      data: { usedAt: new Date() },
-    }),
-  ]);
+  await db.runTransaction(async (tx) => {
+    const freshReset = docToData<PasswordResetTokenDoc>(await tx.get(resetRef));
+    if (!freshReset || freshReset.usedAt || freshReset.expiresAt < now) {
+      throw new AppError(
+        400,
+        'INVALID_RESET_TOKEN',
+        'Token reset password tidak valid atau sudah kedaluwarsa.'
+      );
+    }
+
+    const userRef = db.collection(COLLECTIONS.users).doc(freshReset.userId);
+    tx.update(userRef, { passwordHash, updatedAt: now });
+    tx.update(resetRef, { usedAt: now });
+  });
 }

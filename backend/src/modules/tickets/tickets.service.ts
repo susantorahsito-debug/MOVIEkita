@@ -1,120 +1,147 @@
-import crypto from 'crypto';
-import { BookingStatus, Prisma, TicketStatus, UserRole } from '@prisma/client';
-import { prisma } from '../../lib/prisma';
+import { COLLECTIONS, getDb } from '../../lib/firebase';
+import { docToData, getDocsMapByIds, snapToList } from '../../lib/firestore-helpers';
+import {
+  BookingDoc,
+  BookingSeatDoc,
+  BookingStatus,
+  CinemaDoc,
+  MovieDoc,
+  SeatDoc,
+  ShowtimeDoc,
+  StudioDoc,
+  TicketDoc,
+  TicketStatus,
+  UserRole,
+} from '../../lib/types';
 import { AppError } from '../../lib/errors';
 import { recordAuditLog } from '../admin/audit.util';
 import { deriveTicketQrToken, hashQrToken } from './ticketToken.util';
 
-function generateTicketCode(): string {
-  return `TKT-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-}
+export async function listUserTickets(userId: string, page = 1, limit = 20) {
+  const db = getDb();
+  const snap = await db.collection(COLLECTIONS.tickets).where('userId', '==', userId).get();
+  const allTickets = snapToList<TicketDoc>(snap.docs).sort(
+    (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
+  );
 
-export async function issueTicketsForBooking(
-  bookingId: string,
-  tx: Prisma.TransactionClient
-) {
-  const bookingSeats = await tx.bookingSeat.findMany({
-    where: { bookingId },
-    include: { ticket: true },
-  });
+  const total = allTickets.length;
+  const skip = (page - 1) * limit;
+  const paged = allTickets.slice(skip, skip + limit);
 
-  const createdTickets = [];
-  for (const bs of bookingSeats) {
-    if (bs.ticket) {
-      createdTickets.push(bs.ticket);
-      continue;
-    }
-
-    const ticketId = crypto.randomUUID();
-    const ticketCode = generateTicketCode();
-    const rawToken = deriveTicketQrToken(ticketId, ticketCode);
-    const qrTokenHash = hashQrToken(rawToken);
-
-    const ticket = await tx.ticket.create({
-      data: {
-        id: ticketId,
-        bookingSeatId: bs.id,
-        ticketCode,
-        qrTokenHash,
-        status: TicketStatus.valid,
+  if (paged.length === 0) {
+    return {
+      items: [],
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
       },
-    });
-    createdTickets.push(ticket);
+    };
   }
 
-  return createdTickets;
-}
+  const bsMap = await getDocsMapByIds<BookingSeatDoc>(
+    COLLECTIONS.bookingSeats,
+    paged.map((t) => t.bookingSeatId)
+  );
+  const bsList = Array.from(bsMap.values());
 
-export async function listUserTickets(userId: string, page = 1, limit = 20) {
-  const skip = (page - 1) * limit;
-
-  const where: Prisma.TicketWhereInput = {
-    bookingSeat: {
-      booking: { userId },
-    },
-  };
-
-  const [items, total] = await Promise.all([
-    prisma.ticket.findMany({
-      where,
-      include: {
-        bookingSeat: {
-          include: {
-            seat: {
-              select: { id: true, rowLabel: true, seatNumber: true, seatType: true },
-            },
-            booking: {
-              select: {
-                id: true,
-                bookingCode: true,
-                status: true,
-                total: true,
-                createdAt: true,
-              },
-            },
-            showtime: {
-              include: {
-                movie: {
-                  select: {
-                    id: true,
-                    slug: true,
-                    title: true,
-                    posterUrl: true,
-                    durationMinutes: true,
-                    ageRating: true,
-                  },
-                },
-                studio: {
-                  include: {
-                    cinema: {
-                      select: { id: true, name: true, city: true, address: true },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-      skip,
-      take: limit,
-    }),
-    prisma.ticket.count({ where }),
+  const [seatMap, bookingMap, showtimeMap] = await Promise.all([
+    getDocsMapByIds<SeatDoc>(
+      COLLECTIONS.seats,
+      bsList.map((bs) => bs.seatId)
+    ),
+    getDocsMapByIds<BookingDoc>(
+      COLLECTIONS.bookings,
+      bsList.map((bs) => bs.bookingId)
+    ),
+    getDocsMapByIds<ShowtimeDoc>(
+      COLLECTIONS.showtimes,
+      bsList.map((bs) => bs.showtimeId)
+    ),
   ]);
 
-  const enriched = items.map((t) => ({
-    id: t.id,
-    ticketCode: t.ticketCode,
-    qrToken: deriveTicketQrToken(t.id, t.ticketCode),
-    status: t.status,
-    usedAt: t.usedAt,
-    createdAt: t.createdAt,
-    priceSnapshot: t.bookingSeat.priceSnapshot,
-    seat: t.bookingSeat.seat,
-    booking: t.bookingSeat.booking,
-    showtime: t.bookingSeat.showtime,
-  }));
+  const showtimeList = Array.from(showtimeMap.values());
+  const [movieMap, studioMap] = await Promise.all([
+    getDocsMapByIds<MovieDoc>(
+      COLLECTIONS.movies,
+      showtimeList.map((s) => s.movieId)
+    ),
+    getDocsMapByIds<StudioDoc>(
+      COLLECTIONS.studios,
+      showtimeList.map((s) => s.studioId)
+    ),
+  ]);
+
+  const cinemaMap = await getDocsMapByIds<CinemaDoc>(
+    COLLECTIONS.cinemas,
+    Array.from(studioMap.values()).map((st) => st.cinemaId)
+  );
+
+  const enriched = paged.map((t) => {
+    const bs = bsMap.get(t.bookingSeatId);
+    const seat = bs ? seatMap.get(bs.seatId) : undefined;
+    const booking = bs ? bookingMap.get(bs.bookingId) : undefined;
+    const showtime = bs ? showtimeMap.get(bs.showtimeId) : undefined;
+    const movie = showtime ? movieMap.get(showtime.movieId) : undefined;
+    const studio = showtime ? studioMap.get(showtime.studioId) : undefined;
+    const cinema = studio ? cinemaMap.get(studio.cinemaId) : undefined;
+
+    return {
+      id: t.id,
+      ticketCode: t.ticketCode,
+      qrToken: deriveTicketQrToken(t.id, t.ticketCode),
+      status: t.status,
+      usedAt: t.usedAt,
+      createdAt: t.createdAt,
+      priceSnapshot: bs?.priceSnapshot ?? 0,
+      seat: seat
+        ? {
+            id: seat.id,
+            rowLabel: seat.rowLabel,
+            seatNumber: seat.seatNumber,
+            seatType: seat.seatType,
+          }
+        : null,
+      booking: booking
+        ? {
+            id: booking.id,
+            bookingCode: booking.bookingCode,
+            status: booking.status,
+            total: booking.total,
+            createdAt: booking.createdAt,
+          }
+        : null,
+      showtime: showtime
+        ? {
+            ...showtime,
+            movie: movie
+              ? {
+                  id: movie.id,
+                  slug: movie.slug,
+                  title: movie.title,
+                  posterUrl: movie.posterUrl,
+                  durationMinutes: movie.durationMinutes,
+                  ageRating: movie.ageRating,
+                }
+              : null,
+            studio: studio
+              ? {
+                  ...studio,
+                  cinema: cinema
+                    ? {
+                        id: cinema.id,
+                        name: cinema.name,
+                        city: cinema.city,
+                        address: cinema.address,
+                      }
+                    : null,
+                }
+              : null,
+          }
+        : null,
+    };
+  });
 
   return {
     items: enriched,
@@ -131,61 +158,49 @@ export async function getTicketDetail(
   ticketId: string,
   requester: { userId: string; role: UserRole }
 ) {
-  const ticket = await prisma.ticket.findUnique({
-    where: { id: ticketId },
-    include: {
-      bookingSeat: {
-        include: {
-          seat: {
-            select: { id: true, rowLabel: true, seatNumber: true, seatType: true },
-          },
-          booking: {
-            select: {
-              id: true,
-              userId: true,
-              bookingCode: true,
-              status: true,
-              total: true,
-              createdAt: true,
-            },
-          },
-          showtime: {
-            include: {
-              movie: {
-                select: {
-                  id: true,
-                  slug: true,
-                  title: true,
-                  genre: true,
-                  posterUrl: true,
-                  durationMinutes: true,
-                  ageRating: true,
-                },
-              },
-              studio: {
-                include: {
-                  cinema: {
-                    select: { id: true, name: true, city: true, address: true },
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-    },
-  });
+  const db = getDb();
+  const ticketSnap = await db.collection(COLLECTIONS.tickets).doc(ticketId).get();
+  const ticket = docToData<TicketDoc>(ticketSnap);
 
   if (!ticket) {
     throw new AppError(404, 'TICKET_NOT_FOUND', 'E-Ticket tidak ditemukan.');
   }
 
-  if (
-    ticket.bookingSeat.booking.userId !== requester.userId &&
-    requester.role !== UserRole.admin
-  ) {
+  const bsSnap = await db.collection(COLLECTIONS.bookingSeats).doc(ticket.bookingSeatId).get();
+  const bs = docToData<BookingSeatDoc>(bsSnap);
+
+  if (!bs) {
+    throw new AppError(404, 'TICKET_NOT_FOUND', 'Data kursi tiket tidak ditemukan.');
+  }
+
+  const [seatSnap, bookingSnap, showtimeSnap] = await Promise.all([
+    db.collection(COLLECTIONS.seats).doc(bs.seatId).get(),
+    db.collection(COLLECTIONS.bookings).doc(bs.bookingId).get(),
+    db.collection(COLLECTIONS.showtimes).doc(bs.showtimeId).get(),
+  ]);
+
+  const seat = docToData<SeatDoc>(seatSnap);
+  const booking = docToData<BookingDoc>(bookingSnap);
+  const showtime = docToData<ShowtimeDoc>(showtimeSnap);
+
+  if (!booking) {
+    throw new AppError(404, 'TICKET_NOT_FOUND', 'Data pesanan tiket tidak ditemukan.');
+  }
+
+  if (booking.userId !== requester.userId && requester.role !== UserRole.admin) {
     throw new AppError(403, 'FORBIDDEN', 'Anda tidak memiliki akses ke tiket ini.');
   }
+
+  const [movieSnap, studioSnap] = await Promise.all([
+    showtime ? db.collection(COLLECTIONS.movies).doc(showtime.movieId).get() : null,
+    showtime ? db.collection(COLLECTIONS.studios).doc(showtime.studioId).get() : null,
+  ]);
+  const movie = movieSnap ? docToData<MovieDoc>(movieSnap) : null;
+  const studio = studioSnap ? docToData<StudioDoc>(studioSnap) : null;
+  const cinemaSnap = studio
+    ? await db.collection(COLLECTIONS.cinemas).doc(studio.cinemaId).get()
+    : null;
+  const cinema = cinemaSnap ? docToData<CinemaDoc>(cinemaSnap) : null;
 
   return {
     id: ticket.id,
@@ -194,16 +209,51 @@ export async function getTicketDetail(
     status: ticket.status,
     usedAt: ticket.usedAt,
     createdAt: ticket.createdAt,
-    priceSnapshot: ticket.bookingSeat.priceSnapshot,
-    seat: ticket.bookingSeat.seat,
+    priceSnapshot: bs.priceSnapshot,
+    seat: seat
+      ? {
+          id: seat.id,
+          rowLabel: seat.rowLabel,
+          seatNumber: seat.seatNumber,
+          seatType: seat.seatType,
+        }
+      : null,
     booking: {
-      id: ticket.bookingSeat.booking.id,
-      bookingCode: ticket.bookingSeat.booking.bookingCode,
-      status: ticket.bookingSeat.booking.status,
-      total: ticket.bookingSeat.booking.total,
-      createdAt: ticket.bookingSeat.booking.createdAt,
+      id: booking.id,
+      bookingCode: booking.bookingCode,
+      status: booking.status,
+      total: booking.total,
+      createdAt: booking.createdAt,
     },
-    showtime: ticket.bookingSeat.showtime,
+    showtime: showtime
+      ? {
+          ...showtime,
+          movie: movie
+            ? {
+                id: movie.id,
+                slug: movie.slug,
+                title: movie.title,
+                genre: movie.genre,
+                posterUrl: movie.posterUrl,
+                durationMinutes: movie.durationMinutes,
+                ageRating: movie.ageRating,
+              }
+            : null,
+          studio: studio
+            ? {
+                ...studio,
+                cinema: cinema
+                  ? {
+                      id: cinema.id,
+                      name: cinema.name,
+                      city: cinema.city,
+                      address: cinema.address,
+                    }
+                  : null,
+              }
+            : null,
+        }
+      : null,
   };
 }
 
@@ -212,39 +262,41 @@ export async function verifyTicket(
   showtimeId?: string,
   actorId?: string
 ) {
+  const db = getDb();
   const tokenHash = hashQrToken(ticketToken);
 
-  const ticket = await prisma.ticket.findUnique({
-    where: { qrTokenHash: tokenHash },
-    include: {
-      bookingSeat: {
-        include: {
-          seat: true,
-          booking: true,
-          showtime: {
-            include: {
-              movie: { select: { id: true, title: true } },
-              studio: {
-                include: {
-                  cinema: { select: { id: true, name: true, city: true } },
-                },
-              },
-            },
-          },
-        },
-      },
-    },
-  });
+  const snap = await db
+    .collection(COLLECTIONS.tickets)
+    .where('qrTokenHash', '==', tokenHash)
+    .limit(1)
+    .get();
 
+  const ticket = snapToList<TicketDoc>(snap.docs)[0];
   if (!ticket) {
     throw new AppError(404, 'TICKET_INVALID', 'Tiket tidak valid atau tidak ditemukan.');
   }
 
-  if (ticket.bookingSeat.booking.status !== BookingStatus.paid) {
+  const bsSnap = await db.collection(COLLECTIONS.bookingSeats).doc(ticket.bookingSeatId).get();
+  const bs = docToData<BookingSeatDoc>(bsSnap);
+  if (!bs) {
+    throw new AppError(404, 'TICKET_INVALID', 'Data tiket tidak lengkap.');
+  }
+
+  const [seatSnap, bookingSnap, showtimeSnap] = await Promise.all([
+    db.collection(COLLECTIONS.seats).doc(bs.seatId).get(),
+    db.collection(COLLECTIONS.bookings).doc(bs.bookingId).get(),
+    db.collection(COLLECTIONS.showtimes).doc(bs.showtimeId).get(),
+  ]);
+
+  const seat = docToData<SeatDoc>(seatSnap);
+  const booking = docToData<BookingDoc>(bookingSnap);
+  const showtime = docToData<ShowtimeDoc>(showtimeSnap);
+
+  if (!booking || booking.status !== BookingStatus.paid) {
     throw new AppError(409, 'BOOKING_NOT_PAID', 'Tiket belum lunas.');
   }
 
-  if (showtimeId && ticket.bookingSeat.showtimeId !== showtimeId) {
+  if (showtimeId && bs.showtimeId !== showtimeId) {
     throw new AppError(
       409,
       'SHOWTIME_MISMATCH',
@@ -252,23 +304,37 @@ export async function verifyTicket(
     );
   }
 
-  if (ticket.status === TicketStatus.used) {
-    throw new AppError(409, 'TICKET_ALREADY_USED', 'Tiket sudah digunakan sebelumnya.');
-  }
-
-  if (ticket.status === TicketStatus.void) {
-    throw new AppError(409, 'TICKET_VOID', 'Tiket telah dibatalkan.');
-  }
-
   const now = new Date();
-  const updateResult = await prisma.ticket.updateMany({
-    where: { id: ticket.id, status: TicketStatus.valid },
-    data: { status: TicketStatus.used, usedAt: now },
+  await db.runTransaction(async (tx) => {
+    const ticketRef = db.collection(COLLECTIONS.tickets).doc(ticket.id);
+    const freshSnap = await tx.get(ticketRef);
+    const freshTicket = docToData<TicketDoc>(freshSnap);
+
+    if (!freshTicket) {
+      throw new AppError(404, 'TICKET_INVALID', 'Tiket tidak valid atau tidak ditemukan.');
+    }
+    if (freshTicket.status === TicketStatus.used) {
+      throw new AppError(409, 'TICKET_ALREADY_USED', 'Tiket sudah digunakan sebelumnya.');
+    }
+    if (freshTicket.status === TicketStatus.void) {
+      throw new AppError(409, 'TICKET_VOID', 'Tiket telah dibatalkan.');
+    }
+
+    tx.update(ticketRef, { status: TicketStatus.used, usedAt: now });
   });
 
-  if (updateResult.count === 0) {
-    throw new AppError(409, 'TICKET_ALREADY_USED', 'Tiket sudah digunakan sebelumnya.');
-  }
+  const [movieSnap, studioSnap] = await Promise.all([
+    showtime ? db.collection(COLLECTIONS.movies).doc(showtime.movieId).get() : null,
+    showtime ? db.collection(COLLECTIONS.studios).doc(showtime.studioId).get() : null,
+  ]);
+  const movie = movieSnap ? docToData<MovieDoc>(movieSnap) : null;
+  const studio = studioSnap ? docToData<StudioDoc>(studioSnap) : null;
+  const cinemaSnap = studio
+    ? await db.collection(COLLECTIONS.cinemas).doc(studio.cinemaId).get()
+    : null;
+  const cinema = cinemaSnap ? docToData<CinemaDoc>(cinemaSnap) : null;
+
+  const seatLabel = seat ? `${seat.rowLabel}${seat.seatNumber}` : '-';
 
   await recordAuditLog({
     actorId: actorId ?? null,
@@ -277,8 +343,8 @@ export async function verifyTicket(
     entityId: ticket.id,
     metadata: {
       ticketCode: ticket.ticketCode,
-      showtimeId: ticket.bookingSeat.showtimeId,
-      seat: `${ticket.bookingSeat.seat.rowLabel}${ticket.bookingSeat.seat.seatNumber}`,
+      showtimeId: bs.showtimeId,
+      seat: seatLabel,
     },
   });
 
@@ -286,10 +352,10 @@ export async function verifyTicket(
     verified: true,
     ticketCode: ticket.ticketCode,
     usedAt: now,
-    seat: `${ticket.bookingSeat.seat.rowLabel}${ticket.bookingSeat.seat.seatNumber}`,
-    movieTitle: ticket.bookingSeat.showtime.movie.title,
-    cinemaName: ticket.bookingSeat.showtime.studio.cinema.name,
-    studioName: ticket.bookingSeat.showtime.studio.name,
-    startsAt: ticket.bookingSeat.showtime.startsAt,
+    seat: seatLabel,
+    movieTitle: movie?.title ?? '',
+    cinemaName: cinema?.name ?? '',
+    studioName: studio?.name ?? '',
+    startsAt: showtime?.startsAt ?? now,
   };
 }

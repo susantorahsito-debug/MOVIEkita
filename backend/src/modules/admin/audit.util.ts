@@ -1,24 +1,24 @@
-import { Prisma } from '@prisma/client';
-import { prisma } from '../../lib/prisma';
+import crypto from 'crypto';
+import { COLLECTIONS, getDb } from '../../lib/firebase';
+import { AuditLogDoc } from '../../lib/types';
 
-export async function recordAuditLog(
-  input: {
-    actorId?: string | null;
-    action: string;
-    entityType: string;
-    entityId: string;
-    metadata?: Prisma.InputJsonValue;
-  },
-  tx?: Prisma.TransactionClient
-) {
-  const db = tx ?? prisma;
-  await db.auditLog.create({
-    data: {
-      actorId: input.actorId ?? null,
-      action: input.action,
-      entityType: input.entityType,
-      entityId: input.entityId,
-      ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
-    },
-  });
+export async function recordAuditLog(input: {
+  actorId?: string | null;
+  action: string;
+  entityType: string;
+  entityId: string;
+  metadata?: Record<string, unknown>;
+}) {
+  const db = getDb();
+  const id = crypto.randomUUID();
+  const logDoc: AuditLogDoc = {
+    id,
+    actorId: input.actorId ?? null,
+    action: input.action,
+    entityType: input.entityType,
+    entityId: input.entityId,
+    ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+    createdAt: new Date(),
+  };
+  await db.collection(COLLECTIONS.auditLogs).doc(id).set(logDoc);
 }
