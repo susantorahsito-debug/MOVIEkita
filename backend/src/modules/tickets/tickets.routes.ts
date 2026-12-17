@@ -36,7 +36,11 @@ ticketsRouter.post(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const input = verifyTicketSchema.parse(req.body);
-      const result = await verifyTicket(input.ticketToken, input.showtimeId);
+      const result = await verifyTicket(
+        input.ticketToken,
+        input.showtimeId,
+        req.user?.userId
+      );
       res.status(200).json({ data: result });
     } catch (err) {
       next(err);

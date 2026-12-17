@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { BookingStatus, Prisma, TicketStatus, UserRole } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
 import { AppError } from '../../lib/errors';
+import { recordAuditLog } from '../admin/audit.util';
 import { deriveTicketQrToken, hashQrToken } from './ticketToken.util';
 
 function generateTicketCode(): string {
@@ -206,7 +207,11 @@ export async function getTicketDetail(
   };
 }
 
-export async function verifyTicket(ticketToken: string, showtimeId?: string) {
+export async function verifyTicket(
+  ticketToken: string,
+  showtimeId?: string,
+  actorId?: string
+) {
   const tokenHash = hashQrToken(ticketToken);
 
   const ticket = await prisma.ticket.findUnique({
@@ -264,6 +269,18 @@ export async function verifyTicket(ticketToken: string, showtimeId?: string) {
   if (updateResult.count === 0) {
     throw new AppError(409, 'TICKET_ALREADY_USED', 'Tiket sudah digunakan sebelumnya.');
   }
+
+  await recordAuditLog({
+    actorId: actorId ?? null,
+    action: 'TICKET_VERIFIED',
+    entityType: 'ticket',
+    entityId: ticket.id,
+    metadata: {
+      ticketCode: ticket.ticketCode,
+      showtimeId: ticket.bookingSeat.showtimeId,
+      seat: `${ticket.bookingSeat.seat.rowLabel}${ticket.bookingSeat.seat.seatNumber}`,
+    },
+  });
 
   return {
     verified: true,

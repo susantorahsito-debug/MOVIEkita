@@ -1,4 +1,4 @@
-import express from 'express';
+import express, { Request } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
@@ -14,6 +14,7 @@ import { showtimesRouter } from './modules/showtimes/showtimes.routes';
 import { bookingsRouter } from './modules/bookings/bookings.routes';
 import { paymentsRouter } from './modules/payments/payments.routes';
 import { ticketsRouter } from './modules/tickets/tickets.routes';
+import { adminRouter } from './modules/admin/admin.routes';
 
 export function createApp() {
   const app = express();
@@ -27,7 +28,14 @@ export function createApp() {
     })
   );
   app.use(cookieParser());
-  app.use(express.json({ limit: '1mb' }));
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+      },
+    })
+  );
 
   const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -42,14 +50,28 @@ export function createApp() {
     },
   });
 
+  const transactionLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      error: {
+        code: 'RATE_LIMITED',
+        message: 'Terlalu banyak permintaan transaksi. Silakan coba lagi sebentar lagi.',
+      },
+    },
+  });
+
   app.use('/api/health', healthRouter);
   app.use('/api/auth', authLimiter, authRouter);
   app.use('/api/movies', moviesRouter);
   app.use('/api/cinemas', cinemasRouter);
   app.use('/api/showtimes', showtimesRouter);
-  app.use('/api/bookings', bookingsRouter);
-  app.use('/api/payments', paymentsRouter);
+  app.use('/api/bookings', transactionLimiter, bookingsRouter);
+  app.use('/api/payments', transactionLimiter, paymentsRouter);
   app.use('/api/tickets', ticketsRouter);
+  app.use('/api/admin', adminRouter);
 
   app.use((req, res) => {
     res.status(404).json({

@@ -43,11 +43,19 @@ export default function RootLayout({
       className={`${cormorant.variable} ${jakarta.variable} ${spaceMono.variable}`}
     >
       <body className="film-grain min-h-screen flex flex-col bg-[#0D0D0D] text-[#F5F7FA]">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:bg-[#E64B33] focus:text-white focus:px-4 focus:py-2 focus:font-mono focus:text-xs"
+        >
+          Lewati ke konten utama
+        </a>
         <AuthProvider>
           <SmoothScrollProvider>
             <CustomCursor />
             <EditorialNavbar />
-            <main className="flex-1 pt-20">{children}</main>
+            <main id="main-content" className="flex-1 pt-20">
+              {children}
+            </main>
             <EditorialFooter />
           </SmoothScrollProvider>
         </AuthProvider>

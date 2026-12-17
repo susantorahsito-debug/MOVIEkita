@@ -29,7 +29,8 @@ paymentsRouter.post('/', requireAuth, async (req: Request, res: Response, next: 
 paymentsRouter.post('/webhook', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const signature = req.header('x-moviekita-signature') || '';
-    const rawBody = JSON.stringify(req.body);
+    const rawBody =
+      (req as Request & { rawBody?: string }).rawBody ?? JSON.stringify(req.body);
 
     if (!verifyWebhookSignature(rawBody, signature)) {
       throw new AppError(400, 'INVALID_WEBHOOK_SIGNATURE', 'Signature webhook tidak valid.');

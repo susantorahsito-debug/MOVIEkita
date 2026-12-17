@@ -10,7 +10,9 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:push": "prisma db push",
-    "db:seed": "tsx prisma/seed.ts"
+    "db:seed": "tsx prisma/seed.ts",
+    "test": "tsx --test tests/security-and-logic.test.ts",
+    "test:e2e": "tsx --test tests/e2e-concurrency.integration.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.6.0",
