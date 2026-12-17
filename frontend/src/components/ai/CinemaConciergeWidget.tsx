@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Sparkles, X, Send, ArrowUpRight, Film, Ticket, RotateCcw } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
+import { useAuth } from '@/context/AuthContext';
 
 interface ConciergeRecommendation {
   type: 'movie' | 'showtime';
@@ -52,6 +53,7 @@ function formatRupiah(amount: number): string {
 }
 
 export function CinemaConciergeWidget() {
+  const { user } = useAuth();
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([INITIAL_MESSAGE]);
   const [input, setInput] = useState('');
@@ -118,6 +120,10 @@ export function CinemaConciergeWidget() {
     setMessages([INITIAL_MESSAGE]);
     setInput('');
   };
+
+  if (user?.role === 'admin') {
+    return null;
+  }
 
   return (
     <>

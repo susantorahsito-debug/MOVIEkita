@@ -79,6 +79,44 @@ export const updateShowtimeSchema = z.object({
   status: z.enum(['active', 'inactive', 'cancelled']).optional(),
 });
 
+export const bulkUpdateShowtimePriceSchema = z.object({
+  basePrice: z.coerce.number().int().min(0, 'Harga tiket tidak boleh negatif.'),
+  movieId: z.string().uuid('Format movieId tidak valid.').optional(),
+  studioId: z.string().uuid('Format studioId tidak valid.').optional(),
+  cinemaId: z.string().uuid('Format cinemaId tidak valid.').optional(),
+  onlyActive: z.boolean().default(true),
+});
+
+export const createMovieWithShowtimesSchema = createMovieSchema.extend({
+  showtimes: z
+    .array(
+      z.object({
+        studioId: z.string().uuid('Format studioId tidak valid.'),
+        startsAt: z.string().datetime({ message: 'Format waktu startsAt harus ISO datetime.' }),
+        basePrice: z.coerce.number().int().min(0, 'Harga tiket tidak boleh negatif.'),
+      })
+    )
+    .optional()
+    .default([]),
+});
+
+export const adminReportQuerySchema = z.object({
+  startDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Format startDate harus YYYY-MM-DD.')
+    .optional(),
+  endDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Format endDate harus YYYY-MM-DD.')
+    .optional(),
+  movieId: z.string().uuid().optional(),
+  cinemaId: z.string().uuid().optional(),
+  showtimeId: z.string().uuid().optional(),
+  seatStatus: z.enum(['all', 'confirmed', 'held']).optional().default('all'),
+});
+
 export const listTransactionsQuerySchema = z.object({
   status: z
     .enum([

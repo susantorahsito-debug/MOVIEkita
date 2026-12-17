@@ -1,9 +1,12 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { requireAdmin, requireAuth } from '../../middlewares/auth';
 import {
+  adminReportQuerySchema,
   bulkGenerateSeatsSchema,
+  bulkUpdateShowtimePriceSchema,
   createCinemaSchema,
   createMovieSchema,
+  createMovieWithShowtimesSchema,
   createSeatSchema,
   createShowtimeSchema,
   createStudioSchema,
@@ -16,8 +19,10 @@ import {
 } from './admin.schema';
 import {
   adminBulkGenerateSeats,
+  adminBulkUpdateShowtimePrice,
   adminCreateCinema,
   adminCreateMovie,
+  adminCreateMovieWithShowtimes,
   adminCreateSeat,
   adminCreateShowtime,
   adminCreateStudio,
@@ -36,6 +41,7 @@ import {
   adminUpdateSeat,
   adminUpdateShowtime,
   adminUpdateStudio,
+  getAdminFullReport,
   getDashboardSummary,
   listAuditLogs,
 } from './admin.service';
@@ -88,6 +94,19 @@ adminRouter.post('/movies', async (req: Request, res: Response, next: NextFuncti
     next(err);
   }
 });
+
+adminRouter.post(
+  '/movies-with-showtimes',
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const input = createMovieWithShowtimesSchema.parse(req.body);
+      const result = await adminCreateMovieWithShowtimes(req.user!.userId, input);
+      res.status(201).json({ data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 adminRouter.post(
   '/movies/import-tmdb',
@@ -271,6 +290,19 @@ adminRouter.post('/showtimes', async (req: Request, res: Response, next: NextFun
   }
 });
 
+adminRouter.patch(
+  '/showtimes/bulk-price',
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const input = bulkUpdateShowtimePriceSchema.parse(req.body);
+      const result = await adminBulkUpdateShowtimePrice(req.user!.userId, input);
+      res.status(200).json({ data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 adminRouter.patch('/showtimes/:id', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const input = updateShowtimeSchema.parse(req.body);
@@ -296,6 +328,17 @@ adminRouter.get('/transactions', async (req: Request, res: Response, next: NextF
     const query = listTransactionsQuerySchema.parse(req.query);
     const result = await adminListTransactions(query);
     res.status(200).json({ data: result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Complete Reports (Revenue, Booked Seats, Occupancy, Transactions)
+adminRouter.get('/reports/full', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const query = adminReportQuerySchema.parse(req.query);
+    const report = await getAdminFullReport(query);
+    res.status(200).json({ data: report });
   } catch (err) {
     next(err);
   }

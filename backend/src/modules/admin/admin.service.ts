@@ -12,6 +12,7 @@ import {
   AuditLogDoc,
   BookingDoc,
   BookingSeatDoc,
+  BookingSeatStatus,
   BookingStatus,
   CinemaDoc,
   EntityStatus,
@@ -30,9 +31,12 @@ import {
 import { AppError } from '../../lib/errors';
 import { recordAuditLog } from './audit.util';
 import {
+  adminReportQuerySchema,
   bulkGenerateSeatsSchema,
+  bulkUpdateShowtimePriceSchema,
   createCinemaSchema,
   createMovieSchema,
+  createMovieWithShowtimesSchema,
   createSeatSchema,
   createShowtimeSchema,
   createStudioSchema,
@@ -1237,5 +1241,525 @@ export async function adminListTransactions(
       total,
       totalPages: Math.max(1, Math.ceil(total / query.limit)),
     },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Bulk Ticket Price Update & Movie + Showtimes Creation
+// ---------------------------------------------------------------------------
+export async function adminBulkUpdateShowtimePrice(
+  actorId: string,
+  input: z.infer<typeof bulkUpdateShowtimePriceSchema>
+) {
+  const db = getDb();
+  const [showtimesSnap, studiosSnap] = await Promise.all([
+    db.collection(COLLECTIONS.showtimes).get(),
+    db.collection(COLLECTIONS.studios).get(),
+  ]);
+
+  const studioMap = new Map(snapToList<StudioDoc>(studiosSnap.docs).map((s) => [s.id, s]));
+  let targets = snapToList<ShowtimeDoc>(showtimesSnap.docs);
+
+  if (input.onlyActive) {
+    targets = targets.filter((s) => s.status === ShowtimeStatus.active);
+  }
+  if (input.movieId) {
+    targets = targets.filter((s) => s.movieId === input.movieId);
+  }
+  if (input.studioId) {
+    targets = targets.filter((s) => s.studioId === input.studioId);
+  }
+  if (input.cinemaId) {
+    targets = targets.filter((s) => studioMap.get(s.studioId)?.cinemaId === input.cinemaId);
+  }
+
+  const now = new Date();
+  for (const chunk of chunkArray(targets, 450)) {
+    const batch = db.batch();
+    for (const st of chunk) {
+      batch.update(db.collection(COLLECTIONS.showtimes).doc(st.id), {
+        basePrice: input.basePrice,
+        updatedAt: now,
+      });
+    }
+    await batch.commit();
+  }
+
+  await recordAuditLog({
+    actorId,
+    action: 'SHOWTIME_PRICES_BULK_UPDATED',
+    entityType: 'showtime',
+    entityId: input.movieId || input.studioId || input.cinemaId || 'all',
+    metadata: {
+      basePrice: input.basePrice,
+      updatedCount: targets.length,
+      movieId: input.movieId ?? null,
+      studioId: input.studioId ?? null,
+      cinemaId: input.cinemaId ?? null,
+      onlyActive: input.onlyActive,
+    },
+  });
+
+  return { updatedCount: targets.length, basePrice: input.basePrice };
+}
+
+export async function adminCreateMovieWithShowtimes(
+  actorId: string,
+  input: z.infer<typeof createMovieWithShowtimesSchema>
+) {
+  const { showtimes: showtimeInputs, ...movieInput } = input;
+  const movie = await adminCreateMovie(actorId, movieInput);
+
+  const createdShowtimes = [];
+  const failedShowtimes: Array<{ studioId: string; startsAt: string; reason: string }> = [];
+
+  for (const st of showtimeInputs) {
+    try {
+      const created = await adminCreateShowtime(actorId, {
+        movieId: movie.id,
+        studioId: st.studioId,
+        startsAt: st.startsAt,
+        basePrice: st.basePrice,
+        status: 'active',
+      });
+      createdShowtimes.push(created);
+    } catch (err) {
+      failedShowtimes.push({
+        studioId: st.studioId,
+        startsAt: st.startsAt,
+        reason: err instanceof Error ? err.message : 'Gagal membuat jadwal.',
+      });
+    }
+  }
+
+  return {
+    movie,
+    createdShowtimes,
+    failedShowtimes,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Complete Admin Report (Revenue, Booked Seats, Showtime Occupancy, Export)
+// ---------------------------------------------------------------------------
+function toWibDateKey(date: Date): string {
+  const wib = new Date(date.getTime() + 7 * 60 * 60 * 1000);
+  return wib.toISOString().slice(0, 10);
+}
+
+export async function getAdminFullReport(
+  query: z.infer<typeof adminReportQuerySchema>
+) {
+  const db = getDb();
+  const now = new Date();
+
+  const [
+    moviesSnap,
+    cinemasSnap,
+    studiosSnap,
+    seatsSnap,
+    showtimesSnap,
+    bookingsSnap,
+    bookingSeatsSnap,
+    ticketsSnap,
+    paymentsSnap,
+    usersSnap,
+  ] = await Promise.all([
+    db.collection(COLLECTIONS.movies).get(),
+    db.collection(COLLECTIONS.cinemas).get(),
+    db.collection(COLLECTIONS.studios).get(),
+    db.collection(COLLECTIONS.seats).get(),
+    db.collection(COLLECTIONS.showtimes).get(),
+    db.collection(COLLECTIONS.bookings).get(),
+    db.collection(COLLECTIONS.bookingSeats).get(),
+    db.collection(COLLECTIONS.tickets).get(),
+    db.collection(COLLECTIONS.payments).get(),
+    db.collection(COLLECTIONS.users).get(),
+  ]);
+
+  const movies = snapToList<MovieDoc>(moviesSnap.docs);
+  const cinemas = snapToList<CinemaDoc>(cinemasSnap.docs);
+  const studios = snapToList<StudioDoc>(studiosSnap.docs);
+  const seats = snapToList<SeatDoc>(seatsSnap.docs);
+  const showtimes = snapToList<ShowtimeDoc>(showtimesSnap.docs);
+  const allBookings = snapToList<BookingDoc>(bookingsSnap.docs);
+  const allBookingSeats = snapToList<BookingSeatDoc>(bookingSeatsSnap.docs);
+  const tickets = snapToList<TicketDoc>(ticketsSnap.docs);
+  const payments = snapToList<PaymentDoc>(paymentsSnap.docs);
+  const users = snapToList<UserDoc>(usersSnap.docs);
+
+  const movieMap = new Map(movies.map((m) => [m.id, m]));
+  const cinemaMap = new Map(cinemas.map((c) => [c.id, c]));
+  const studioMap = new Map(studios.map((s) => [s.id, s]));
+  const seatMap = new Map(seats.map((s) => [s.id, s]));
+  const showtimeMap = new Map(showtimes.map((s) => [s.id, s]));
+  const userMap = new Map(users.map((u) => [u.id, u]));
+
+  const ticketByBsId = new Map<string, TicketDoc>();
+  for (const t of tickets) {
+    ticketByBsId.set(t.bookingSeatId, t);
+  }
+
+  const latestPaymentByBooking = new Map<string, PaymentDoc>();
+  for (const p of payments) {
+    const existing = latestPaymentByBooking.get(p.bookingId);
+    if (!existing || p.createdAt.getTime() > existing.createdAt.getTime()) {
+      latestPaymentByBooking.set(p.bookingId, p);
+    }
+  }
+
+  const activeSeatCountByStudio = new Map<string, number>();
+  for (const s of seats) {
+    if (s.isActive) {
+      activeSeatCountByStudio.set(s.studioId, (activeSeatCountByStudio.get(s.studioId) ?? 0) + 1);
+    }
+  }
+
+  // Filter bookings by date range, movieId, cinemaId, showtimeId
+  const filteredBookings = allBookings.filter((b) => {
+    const dateKey = toWibDateKey(b.createdAt);
+    if (query.startDate && dateKey < query.startDate) return false;
+    if (query.endDate && dateKey > query.endDate) return false;
+
+    const st = showtimeMap.get(b.showtimeId);
+    if (query.showtimeId && b.showtimeId !== query.showtimeId) return false;
+    if (query.movieId && st?.movieId !== query.movieId) return false;
+    if (query.cinemaId) {
+      const studio = st ? studioMap.get(st.studioId) : undefined;
+      if (studio?.cinemaId !== query.cinemaId) return false;
+    }
+    return true;
+  });
+
+  const filteredBookingMap = new Map(filteredBookings.map((b) => [b.id, b]));
+
+  const paidBookings = filteredBookings.filter(
+    (b) => b.status === BookingStatus.paid || b.status === BookingStatus.completed
+  );
+  const pendingBookings = filteredBookings.filter(
+    (b) => b.status === BookingStatus.pending_payment
+  );
+  const cancelledOrExpiredBookings = filteredBookings.filter(
+    (b) =>
+      b.status === BookingStatus.cancelled ||
+      b.status === BookingStatus.expired ||
+      b.status === BookingStatus.payment_failed
+  );
+
+  const totalRevenue = paidBookings.reduce((sum, b) => sum + b.total, 0);
+  const totalTicketSubtotal = paidBookings.reduce((sum, b) => sum + b.subtotal, 0);
+  const totalAdminFee = paidBookings.reduce((sum, b) => sum + b.adminFee, 0);
+
+  // Booking seats belonging to filtered bookings
+  const filteredBookingSeats = allBookingSeats.filter((bs) => filteredBookingMap.has(bs.bookingId));
+
+  const bsByBooking = new Map<string, BookingSeatDoc[]>();
+  for (const bs of filteredBookingSeats) {
+    const list = bsByBooking.get(bs.bookingId) ?? [];
+    list.push(bs);
+    bsByBooking.set(bs.bookingId, list);
+  }
+
+  const confirmedSeats = filteredBookingSeats.filter(
+    (bs) => bs.status === BookingSeatStatus.confirmed
+  );
+  const heldSeats = filteredBookingSeats.filter((bs) => {
+    if (bs.status !== BookingSeatStatus.held) return false;
+    const b = filteredBookingMap.get(bs.bookingId);
+    return b ? b.status === BookingStatus.pending_payment && b.holdExpiresAt > now : false;
+  });
+
+  const ticketsSold = confirmedSeats.length;
+  const ticketsUsed = confirmedSeats.filter((bs) => {
+    const t = ticketByBsId.get(bs.id);
+    return t?.status === TicketStatus.used;
+  }).length;
+  const averageTicketPrice =
+    ticketsSold > 0 ? Math.round(totalTicketSubtotal / ticketsSold) : 0;
+
+  // Revenue by date (WIB)
+  const dateAgg = new Map<
+    string,
+    { date: string; revenue: number; subtotal: number; bookings: number; ticketsSold: number }
+  >();
+  for (const b of paidBookings) {
+    const dateKey = toWibDateKey(b.createdAt);
+    const seatCount = (bsByBooking.get(b.id) ?? []).filter(
+      (bs) => bs.status === BookingSeatStatus.confirmed
+    ).length;
+    const cur = dateAgg.get(dateKey) ?? {
+      date: dateKey,
+      revenue: 0,
+      subtotal: 0,
+      bookings: 0,
+      ticketsSold: 0,
+    };
+    cur.revenue += b.total;
+    cur.subtotal += b.subtotal;
+    cur.bookings += 1;
+    cur.ticketsSold += seatCount;
+    dateAgg.set(dateKey, cur);
+  }
+  const revenueByDate = Array.from(dateAgg.values()).sort((a, b) =>
+    a.date.localeCompare(b.date)
+  );
+
+  // Revenue by movie
+  const movieAgg = new Map<
+    string,
+    {
+      movieId: string;
+      title: string;
+      genre: string;
+      status: string;
+      bookings: number;
+      ticketsSold: number;
+      revenue: number;
+    }
+  >();
+  for (const b of paidBookings) {
+    const st = showtimeMap.get(b.showtimeId);
+    const movie = st ? movieMap.get(st.movieId) : undefined;
+    const key = movie?.id ?? 'unknown';
+    const seatCount = (bsByBooking.get(b.id) ?? []).filter(
+      (bs) => bs.status === BookingSeatStatus.confirmed
+    ).length;
+    const cur = movieAgg.get(key) ?? {
+      movieId: key,
+      title: movie?.title ?? 'Film Tidak Dikenal',
+      genre: movie?.genre ?? '-',
+      status: movie?.status ?? '-',
+      bookings: 0,
+      ticketsSold: 0,
+      revenue: 0,
+    };
+    cur.bookings += 1;
+    cur.ticketsSold += seatCount;
+    cur.revenue += b.total;
+    movieAgg.set(key, cur);
+  }
+  const revenueByMovie = Array.from(movieAgg.values()).sort((a, b) => b.revenue - a.revenue);
+
+  // Revenue by cinema
+  const cinemaAgg = new Map<
+    string,
+    {
+      cinemaId: string;
+      name: string;
+      city: string;
+      bookings: number;
+      ticketsSold: number;
+      revenue: number;
+    }
+  >();
+  for (const b of paidBookings) {
+    const st = showtimeMap.get(b.showtimeId);
+    const studio = st ? studioMap.get(st.studioId) : undefined;
+    const cinema = studio ? cinemaMap.get(studio.cinemaId) : undefined;
+    const key = cinema?.id ?? 'unknown';
+    const seatCount = (bsByBooking.get(b.id) ?? []).filter(
+      (bs) => bs.status === BookingSeatStatus.confirmed
+    ).length;
+    const cur = cinemaAgg.get(key) ?? {
+      cinemaId: key,
+      name: cinema?.name ?? 'Bioskop Tidak Dikenal',
+      city: cinema?.city ?? '-',
+      bookings: 0,
+      ticketsSold: 0,
+      revenue: 0,
+    };
+    cur.bookings += 1;
+    cur.ticketsSold += seatCount;
+    cur.revenue += b.total;
+    cinemaAgg.set(key, cur);
+  }
+  const revenueByCinema = Array.from(cinemaAgg.values()).sort((a, b) => b.revenue - a.revenue);
+
+  // Showtime occupancy (filtered by movieId / cinemaId / showtimeId)
+  const relevantShowtimes = showtimes
+    .filter((st) => {
+      if (query.showtimeId && st.id !== query.showtimeId) return false;
+      if (query.movieId && st.movieId !== query.movieId) return false;
+      if (query.cinemaId) {
+        const studio = studioMap.get(st.studioId);
+        if (studio?.cinemaId !== query.cinemaId) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => b.startsAt.getTime() - a.startsAt.getTime());
+
+  const confirmedByShowtime = new Map<string, BookingSeatDoc[]>();
+  const heldByShowtime = new Map<string, BookingSeatDoc[]>();
+  for (const bs of confirmedSeats) {
+    const list = confirmedByShowtime.get(bs.showtimeId) ?? [];
+    list.push(bs);
+    confirmedByShowtime.set(bs.showtimeId, list);
+  }
+  for (const bs of heldSeats) {
+    const list = heldByShowtime.get(bs.showtimeId) ?? [];
+    list.push(bs);
+    heldByShowtime.set(bs.showtimeId, list);
+  }
+
+  const showtimeOccupancy = relevantShowtimes.map((st) => {
+    const movie = movieMap.get(st.movieId);
+    const studio = studioMap.get(st.studioId);
+    const cinema = studio ? cinemaMap.get(studio.cinemaId) : undefined;
+    const capacity = activeSeatCountByStudio.get(st.studioId) ?? studio?.capacity ?? 0;
+    const stConfirmed = confirmedByShowtime.get(st.id) ?? [];
+    const stHeld = heldByShowtime.get(st.id) ?? [];
+
+    const bookedSeatCodes = stConfirmed
+      .map((bs) => {
+        const seat = seatMap.get(bs.seatId);
+        return seat ? `${seat.rowLabel}${seat.seatNumber}` : '?';
+      })
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+    const heldSeatCodes = stHeld
+      .map((bs) => {
+        const seat = seatMap.get(bs.seatId);
+        return seat ? `${seat.rowLabel}${seat.seatNumber}` : '?';
+      })
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+    const occupancyPercent =
+      capacity > 0 ? Math.min(100, Math.round((stConfirmed.length / capacity) * 100)) : 0;
+
+    return {
+      showtimeId: st.id,
+      movieId: st.movieId,
+      movieTitle: movie?.title ?? 'Film Tidak Dikenal',
+      cinemaName: cinema?.name ?? '-',
+      city: cinema?.city ?? '-',
+      studioName: studio?.name ?? '-',
+      startsAt: st.startsAt,
+      basePrice: st.basePrice,
+      status: st.status,
+      capacity,
+      confirmedSeatsCount: stConfirmed.length,
+      heldSeatsCount: stHeld.length,
+      occupancyPercent,
+      bookedSeatCodes,
+      heldSeatCodes,
+    };
+  });
+
+  // Detailed booked seats report
+  const seatStatusTarget =
+    query.seatStatus === 'confirmed'
+      ? confirmedSeats
+      : query.seatStatus === 'held'
+        ? heldSeats
+        : [...confirmedSeats, ...heldSeats];
+
+  const bookedSeats = seatStatusTarget
+    .map((bs) => {
+      const booking = filteredBookingMap.get(bs.bookingId);
+      const seat = seatMap.get(bs.seatId);
+      const st = showtimeMap.get(bs.showtimeId);
+      const movie = st ? movieMap.get(st.movieId) : undefined;
+      const studio = st ? studioMap.get(st.studioId) : undefined;
+      const cinema = studio ? cinemaMap.get(studio.cinemaId) : undefined;
+      const user = booking ? userMap.get(booking.userId) : undefined;
+      const ticket = ticketByBsId.get(bs.id);
+
+      return {
+        bookingSeatId: bs.id,
+        bookingId: bs.bookingId,
+        bookingCode: booking?.bookingCode ?? '-',
+        bookingStatus: booking?.status ?? '-',
+        showtimeId: bs.showtimeId,
+        seatCode: seat ? `${seat.rowLabel}${seat.seatNumber}` : '-',
+        rowLabel: seat?.rowLabel ?? '-',
+        seatNumber: seat?.seatNumber ?? 0,
+        seatType: seat?.seatType ?? 'regular',
+        seatStatus: bs.status,
+        priceSnapshot: bs.priceSnapshot,
+        customerName: user?.name ?? '-',
+        customerEmail: user?.email ?? '-',
+        movieTitle: movie?.title ?? '-',
+        cinemaName: cinema?.name ?? '-',
+        city: cinema?.city ?? '-',
+        studioName: studio?.name ?? '-',
+        startsAt: st?.startsAt ?? bs.createdAt,
+        ticketCode: ticket?.ticketCode ?? null,
+        ticketStatus: ticket?.status ?? null,
+        bookedAt: bs.createdAt,
+      };
+    })
+    .sort((a, b) => b.bookedAt.getTime() - a.bookedAt.getTime());
+
+  // Flattened transactions for complete export
+  const transactions = [...filteredBookings]
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+    .map((b) => {
+      const user = userMap.get(b.userId);
+      const st = showtimeMap.get(b.showtimeId);
+      const movie = st ? movieMap.get(st.movieId) : undefined;
+      const studio = st ? studioMap.get(st.studioId) : undefined;
+      const cinema = studio ? cinemaMap.get(studio.cinemaId) : undefined;
+      const seatsList = (bsByBooking.get(b.id) ?? []).map((bs) => {
+        const seat = seatMap.get(bs.seatId);
+        return seat ? `${seat.rowLabel}${seat.seatNumber}` : '?';
+      });
+      const payment = latestPaymentByBooking.get(b.id);
+
+      return {
+        id: b.id,
+        bookingCode: b.bookingCode,
+        createdAt: b.createdAt,
+        customerName: user?.name ?? '-',
+        customerEmail: user?.email ?? '-',
+        movieTitle: movie?.title ?? '-',
+        cinemaName: cinema?.name ?? '-',
+        city: cinema?.city ?? '-',
+        studioName: studio?.name ?? '-',
+        startsAt: st?.startsAt ?? b.createdAt,
+        seats: seatsList,
+        seatCount: seatsList.length,
+        subtotal: b.subtotal,
+        adminFee: b.adminFee,
+        total: b.total,
+        status: b.status,
+        paymentMethod: payment?.method ?? '-',
+      };
+    });
+
+  return {
+    generatedAt: now.toISOString(),
+    filters: {
+      startDate: query.startDate ?? null,
+      endDate: query.endDate ?? null,
+      movieId: query.movieId ?? null,
+      cinemaId: query.cinemaId ?? null,
+      showtimeId: query.showtimeId ?? null,
+      seatStatus: query.seatStatus,
+    },
+    summary: {
+      totalRevenue,
+      totalTicketSubtotal,
+      totalAdminFee,
+      paidBookingsCount: paidBookings.length,
+      totalBookingsCount: filteredBookings.length,
+      pendingBookingsCount: pendingBookings.length,
+      cancelledOrExpiredCount: cancelledOrExpiredBookings.length,
+      ticketsSold,
+      ticketsUsed,
+      heldSeatsCount: heldSeats.length,
+      averageTicketPrice,
+      totalMovies: movies.length,
+      nowShowingMovies: movies.filter((m) => m.status === MovieStatus.now_showing).length,
+      activeShowtimes: showtimes.filter(
+        (s) => s.status === ShowtimeStatus.active && s.startsAt >= now
+      ).length,
+      totalCinemas: cinemas.filter((c) => c.status === EntityStatus.active).length,
+    },
+    revenueByDate,
+    revenueByMovie,
+    revenueByCinema,
+    showtimeOccupancy,
+    bookedSeats,
+    transactions,
   };
 }
