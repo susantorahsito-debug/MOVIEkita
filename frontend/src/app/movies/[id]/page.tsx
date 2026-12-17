@@ -49,13 +49,14 @@ export default function MovieDetailPage() {
     setShowtimeError(null);
 
     try {
-      const movieRes = await apiFetch<{ movie: Movie }>(`/movies/${idOrSlug}`);
+      const [movieRes, stRes] = await Promise.all([
+        apiFetch<{ movie: Movie }>(`/movies/${encodeURIComponent(idOrSlug)}`),
+        apiFetch<{
+          items: Showtime[];
+          meta: { availableDates: string[]; availableCities: string[] };
+        }>(`/showtimes?movieId=${encodeURIComponent(idOrSlug)}`),
+      ]);
       setMovie(movieRes.movie);
-
-      const stRes = await apiFetch<{
-        items: Showtime[];
-        meta: { availableDates: string[]; availableCities: string[] };
-      }>(`/showtimes?movieId=${encodeURIComponent(movieRes.movie.id)}`);
       setShowtimes(stRes.items);
       setAvailableDates(stRes.meta.availableDates);
       setAvailableCities(stRes.meta.availableCities);

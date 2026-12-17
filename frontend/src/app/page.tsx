@@ -107,6 +107,8 @@ export default function HomePage() {
             <img
               src="https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?w=1600&q=80"
               alt="Suasana layar lebar bioskop MOVIEkita"
+              fetchPriority="high"
+              decoding="async"
               className="w-full h-full object-cover grayscale contrast-125 hover:grayscale-0 transition-all duration-1000"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-[#0D0D0D] via-transparent to-black/30" />
@@ -155,6 +157,7 @@ export default function HomePage() {
               src="https://images.unsplash.com/photo-1517604931442-7e0c8ed2963c?w=1400&q=80"
               alt="Penonton menikmati pemutaran film di teater"
               loading="lazy"
+              decoding="async"
               className="w-full h-full object-cover grayscale contrast-115"
             />
           </motion.div>
@@ -195,7 +198,7 @@ export default function HomePage() {
               <div className="flex items-start gap-4 pt-2">
                 <Lock className="w-5 h-5 shrink-0 mt-1" />
                 <p className="text-sm sm:text-base text-white/95 leading-relaxed">
-                  Setiap kursi yang Anda pilih dikunci secara atomik di database PostgreSQL
+                  Setiap kursi yang Anda pilih dikunci secara atomik di database Cloud Firestore
                   selama 7 menit dengan penghitung waktu mundur yang sinkron dengan server.
                 </p>
               </div>

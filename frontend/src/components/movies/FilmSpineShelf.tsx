@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useDeferredValue, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import {
@@ -25,6 +25,13 @@ interface FilmSpineShelfProps {
   searchQuery?: string;
   onSearchChange?: (q: string) => void;
 }
+
+const FILTER_OPTIONS: { key: FilterTab; label: string }[] = [
+  { key: 'all', label: 'SEMUA' },
+  { key: 'now_showing', label: 'SEDANG TAYANG' },
+  { key: 'coming_soon', label: 'SEGERA TAYANG' },
+  { key: 'popular', label: 'POPULER' },
+];
 
 function PosterImageWithFallback({
   src,
@@ -55,6 +62,8 @@ function PosterImageWithFallback({
     <img
       src={src}
       alt={`Poster ${title}`}
+      loading="lazy"
+      decoding="async"
       onError={() => setFailed(true)}
       className={`w-full h-full object-cover ${className}`}
     />
@@ -81,14 +90,15 @@ export function FilmSpineShelf({
   const setFilter = onFilterChange ?? setInternalFilter;
   const search = controlledSearch ?? internalSearch;
   const setSearch = onSearchChange ?? setInternalSearch;
+  const deferredSearch = useDeferredValue(search);
 
   const filteredMovies = useMemo(() => {
+    const q = deferredSearch.trim().toLowerCase();
     return movies.filter((m) => {
       if (filter === 'now_showing' && m.status !== 'now_showing') return false;
       if (filter === 'coming_soon' && m.status !== 'coming_soon') return false;
       if (filter === 'popular' && !m.isPopular) return false;
-      if (search.trim().length > 0) {
-        const q = search.trim().toLowerCase();
+      if (q.length > 0) {
         const matches =
           m.title.toLowerCase().includes(q) ||
           m.genre.toLowerCase().includes(q) ||
@@ -97,15 +107,10 @@ export function FilmSpineShelf({
       }
       return true;
     });
-  }, [movies, filter, search]);
+  }, [movies, filter, deferredSearch]);
 
-  useEffect(() => {
-    if (activeIndex >= filteredMovies.length) {
-      setActiveIndex(0);
-    }
-  }, [filteredMovies.length, activeIndex]);
-
-  const activeMovie = filteredMovies[activeIndex] ?? null;
+  const safeActiveIndex = activeIndex < filteredMovies.length ? activeIndex : 0;
+  const activeMovie = filteredMovies[safeActiveIndex] ?? null;
 
   const handlePrev = () => {
     if (filteredMovies.length === 0) return;
@@ -116,13 +121,6 @@ export function FilmSpineShelf({
     if (filteredMovies.length === 0) return;
     setActiveIndex((prev) => (prev + 1) % filteredMovies.length);
   };
-
-  const filterOptions: { key: FilterTab; label: string }[] = [
-    { key: 'all', label: 'SEMUA' },
-    { key: 'now_showing', label: 'SEDANG TAYANG' },
-    { key: 'coming_soon', label: 'SEGERA TAYANG' },
-    { key: 'popular', label: 'POPULER' },
-  ];
 
   return (
     <div
@@ -139,7 +137,7 @@ export function FilmSpineShelf({
           aria-label="Filter status film"
           className="flex flex-wrap items-center border border-white/20 bg-[#141414] p-1 w-fit"
         >
-          {filterOptions.map((opt) => {
+          {FILTER_OPTIONS.map((opt) => {
             const selected = filter === opt.key;
             return (
               <button
@@ -253,7 +251,7 @@ export function FilmSpineShelf({
           <div className="hidden md:block">
             <div className="relative py-8 flex items-center justify-center gap-2 lg:gap-2.5 overflow-visible min-h-[450px]">
               {filteredMovies.map((movie, idx) => {
-                const isActive = idx === activeIndex;
+                const isActive = idx === safeActiveIndex;
                 const releaseYear = new Date(movie.releaseDate).getFullYear();
 
                 return (

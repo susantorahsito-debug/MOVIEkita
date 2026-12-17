@@ -1,13 +1,20 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { motion, useReducedMotion } from 'framer-motion';
+import { motion, useMotionValue, useReducedMotion, useSpring } from 'framer-motion';
 
 export function CustomCursor() {
   const prefersReducedMotion = useReducedMotion();
   const [enabled, setEnabled] = useState(false);
-  const [pos, setPos] = useState({ x: -100, y: -100 });
-  const [hovering, setHovering] = useState(false);
+
+  const rawX = useMotionValue(-100);
+  const rawY = useMotionValue(-100);
+  const rawScale = useMotionValue(1);
+  const rawOpacity = useMotionValue(0);
+
+  const x = useSpring(rawX, { stiffness: 550, damping: 35, mass: 0.35 });
+  const y = useSpring(rawY, { stiffness: 550, damping: 35, mass: 0.35 });
+  const scale = useSpring(rawScale, { stiffness: 450, damping: 30, mass: 0.3 });
 
   useEffect(() => {
     if (prefersReducedMotion) return;
@@ -16,33 +23,35 @@ export function CustomCursor() {
 
     setEnabled(true);
 
+    let isHovering = false;
+
     const onMove = (e: MouseEvent) => {
-      setPos({ x: e.clientX, y: e.clientY });
+      rawX.set(e.clientX - 4);
+      rawY.set(e.clientY - 4);
+      if (rawOpacity.get() === 0) {
+        rawOpacity.set(1);
+      }
       const target = e.target as HTMLElement | null;
-      const isInteractive = Boolean(
+      const nextHovering = Boolean(
         target?.closest('a, button, input, select, textarea, [role="button"]')
       );
-      setHovering(isInteractive);
+      if (nextHovering !== isHovering) {
+        isHovering = nextHovering;
+        rawScale.set(nextHovering ? 3 : 1);
+      }
     };
 
     window.addEventListener('mousemove', onMove, { passive: true });
     return () => window.removeEventListener('mousemove', onMove);
-  }, [prefersReducedMotion]);
+  }, [prefersReducedMotion, rawOpacity, rawScale, rawX, rawY]);
 
   if (!enabled) return null;
 
   return (
     <motion.div
       aria-hidden="true"
-      className="fixed top-0 left-0 z-[70] pointer-events-none rounded-full mix-blend-difference bg-white"
-      animate={{
-        x: pos.x - (hovering ? 12 : 4),
-        y: pos.y - (hovering ? 12 : 4),
-        width: hovering ? 24 : 8,
-        height: hovering ? 24 : 8,
-        opacity: pos.x < 0 ? 0 : 1,
-      }}
-      transition={{ type: 'spring', stiffness: 550, damping: 35, mass: 0.35 }}
+      className="fixed top-0 left-0 z-[70] w-2 h-2 pointer-events-none rounded-full mix-blend-difference bg-white will-change-transform"
+      style={{ x, y, scale, opacity: rawOpacity }}
     />
   );
 }
