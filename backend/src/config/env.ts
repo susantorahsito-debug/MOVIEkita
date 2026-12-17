@@ -15,4 +15,5 @@ export const env = {
   seatHoldMinutes: Number(process.env.SEAT_HOLD_MINUTES || 7),
   adminFeeIdr: Number(process.env.ADMIN_FEE_IDR || 5000),
   paymentWebhookSecret: process.env.PAYMENT_WEBHOOK_SECRET || 'moviekita-sandbox-webhook-secret',
+  aiGatewayModel: process.env.AI_GATEWAY_MODEL || 'google/gemini-2.5-flash',
 };

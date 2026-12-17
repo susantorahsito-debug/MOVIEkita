@@ -15,6 +15,7 @@ import { bookingsRouter } from './modules/bookings/bookings.routes';
 import { paymentsRouter } from './modules/payments/payments.routes';
 import { ticketsRouter } from './modules/tickets/tickets.routes';
 import { adminRouter } from './modules/admin/admin.routes';
+import { aiRouter } from './modules/ai/ai.routes';
 
 export function createApp() {
   const app = express();
@@ -80,6 +81,19 @@ export function createApp() {
     },
   });
 
+  const aiLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 40,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      error: {
+        code: 'RATE_LIMITED',
+        message: 'Terlalu banyak permintaan ke AI Concierge. Silakan coba lagi sebentar lagi.',
+      },
+    },
+  });
+
   app.use('/api/health', healthRouter);
   app.use('/api/auth', authLimiter, authRouter);
   app.use('/api/movies', moviesRouter);
@@ -89,6 +103,7 @@ export function createApp() {
   app.use('/api/payments', transactionLimiter, paymentsRouter);
   app.use('/api/tickets', ticketsRouter);
   app.use('/api/admin', adminRouter);
+  app.use('/api/ai', aiLimiter, aiRouter);
 
   app.use((req, res) => {
     res.status(404).json({

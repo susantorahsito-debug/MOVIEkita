@@ -6,6 +6,7 @@ import { SmoothScrollProvider } from '@/components/motion/SmoothScrollProvider';
 import { CustomCursor } from '@/components/motion/CustomCursor';
 import { EditorialNavbar } from '@/components/layout/EditorialNavbar';
 import { EditorialFooter } from '@/components/layout/EditorialFooter';
+import { CinemaConciergeWidget } from '@/components/ai/CinemaConciergeWidget';
 
 const cormorant = Cormorant_Garamond({
   subsets: ['latin'],
@@ -57,6 +58,7 @@ export default function RootLayout({
               {children}
             </main>
             <EditorialFooter />
+            <CinemaConciergeWidget />
           </SmoothScrollProvider>
         </AuthProvider>
       </body>
